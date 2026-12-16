@@ -39,12 +39,12 @@ Clud ships with a multi-stage `Dockerfile` (Elixir 1.19 / OTP 28) that runs `Clu
    | `DATABASE_URL` | Yes | PostgreSQL connection URL (`ecto://user:pass@host/db`) |
    | `SECRET_KEY_BASE` | Yes | 64-byte hex secret from `mix phx.gen.secret` or `openssl rand -hex 64` |
    | `PHX_HOST` | Yes | Primary public hostname (for example `files.example.com`) |
-   | `HETZNER_S3_BUCKET` | Yes | Target S3 bucket name |
-   | `HETZNER_S3_ACCESS_KEY` | Yes | S3 access key ID |
-   | `HETZNER_S3_SECRET_KEY` | Yes | S3 secret access key |
-   | `HETZNER_S3_REGION` | No | S3 region (defaults to `nbg1`) |
-   | `HETZNER_S3_ENDPOINT` | No | S3 endpoint URL (defaults to `https://<region>.your-objectstorage.com`; set this for AWS, R2, MinIO, etc.) |
-   | `HETZNER_S3_PUBLIC_ENDPOINT` | No | Public S3 endpoint for browser presigned URLs if different from `HETZNER_S3_ENDPOINT` |
+   | `S3_ENDPOINT` | Yes | S3 endpoint URL (for example `https://s3.us-east-1.amazonaws.com` or your S3 provider's endpoint) |
+   | `S3_BUCKET` | Yes | Target S3 bucket name |
+   | `S3_ACCESS_KEY_ID` | Yes | S3 access key ID |
+   | `S3_SECRET_ACCESS_KEY` | Yes | S3 secret access key |
+   | `S3_REGION` | No | S3 region (defaults to `us-east-1`) |
+   | `S3_PUBLIC_ENDPOINT` | No | Public S3 endpoint for browser presigned URLs if different from `S3_ENDPOINT` |
    | `BOOTSTRAP_ADMIN_EMAIL` | No | Initial admin email created on first boot when no users exist |
    | `BOOTSTRAP_ADMIN_PASSWORD` | No | Initial admin password paired with `BOOTSTRAP_ADMIN_EMAIL` |
    | `PORT` | No | HTTP port to listen on (defaults to `4000`) |
@@ -52,8 +52,6 @@ Clud ships with a multi-stage `Dockerfile` (Elixir 1.19 / OTP 28) that runs `Clu
    | `CLUD_SYNC_VERIFY_MAX_BYTES` | No | Max file size in bytes verified synchronously on completion (defaults to `67108864` / 64 MiB) |
    | `DNS_CLUSTER_QUERY` | No | Optional `DNSCluster` query for multi-node Erlang clustering |
    | `RESET_ADMIN_EMAIL` / `RESET_ADMIN_PASSWORD` | No | Optional one-off pair evaluated on startup to reset an admin password and revoke old sessions |
-
-   *(The `HETZNER_S3_*` variable names are kept for backwards compatibility; Clud works with any S3-compatible provider once `HETZNER_S3_ENDPOINT` and `HETZNER_S3_REGION` are set.)*
 
 3. Stick a HTTPS reverse proxy (Caddy, Nginx, Traefik, or Coolify) in front of port `4000` and make sure it overwrites `X-Real-IP` with the client address so login and link-unlock rate limiting see real IPs.
 

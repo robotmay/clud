@@ -1,7 +1,7 @@
 defmodule Clud.Storage.S3Signer do
   @moduledoc """
   AWS Signature Version 4 request header signing and query URL presigning
-  for S3-compatible object storage (Hetzner Object Storage and local MinIO).
+  for S3-compatible object storage providers and local MinIO.
   """
 
   @algorithm "AWS4-HMAC-SHA256"

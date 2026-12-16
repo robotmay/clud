@@ -54,18 +54,16 @@ if config_env() == :prod do
 
   config :clud, :dns_cluster_query, System.get_env("DNS_CLUSTER_QUERY")
 
-  s3_region = trim_non_empty.("HETZNER_S3_REGION") || "nbg1"
-
-  s3_endpoint =
-    trim_non_empty.("HETZNER_S3_ENDPOINT") || "https://#{s3_region}.your-objectstorage.com"
+  s3_region = trim_non_empty.("S3_REGION") || "us-east-1"
+  s3_endpoint = trim_non_empty.("S3_ENDPOINT") || ""
 
   config :clud, :storage,
     endpoint: s3_endpoint,
-    public_endpoint: trim_non_empty.("HETZNER_S3_PUBLIC_ENDPOINT") || s3_endpoint,
+    public_endpoint: trim_non_empty.("S3_PUBLIC_ENDPOINT") || s3_endpoint,
     region: s3_region,
-    bucket: trim_non_empty.("HETZNER_S3_BUCKET") || "",
-    access_key_id: trim_non_empty.("HETZNER_S3_ACCESS_KEY") || "",
-    secret_access_key: trim_non_empty.("HETZNER_S3_SECRET_KEY") || "",
+    bucket: trim_non_empty.("S3_BUCKET") || "",
+    access_key_id: trim_non_empty.("S3_ACCESS_KEY_ID") || "",
+    secret_access_key: trim_non_empty.("S3_SECRET_ACCESS_KEY") || "",
     path_style: true,
     start_local_minio: false
 

@@ -1,6 +1,6 @@
 defmodule Clud.Storage do
   @moduledoc """
-  S3-compatible object storage client for Hetzner Object Storage and local MinIO.
+  S3-compatible object storage client for S3 providers and local MinIO.
   Handles bucket provisioning, multipart upload lifecycle, direct object transfers,
   streaming SHA-256 verification, and presigned GET/PUT URLs.
   """

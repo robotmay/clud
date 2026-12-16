@@ -89,8 +89,8 @@ defmodule CludWeb.DashboardLive do
                     S3 credentials not configured yet
                   </p>
                   <p class="text-amber-300/80">
-                    Set <code class="font-mono bg-amber-950/60 px-1 rounded">HETZNER_S3_BUCKET</code>, <code class="font-mono bg-amber-950/60 px-1 rounded">HETZNER_S3_ACCESS_KEY</code>, and
-                    <code class="font-mono bg-amber-950/60 px-1 rounded">HETZNER_S3_SECRET_KEY</code>
+                    Set <code class="font-mono bg-amber-950/60 px-1 rounded">S3_ENDPOINT</code>, <code class="font-mono bg-amber-950/60 px-1 rounded">S3_BUCKET</code>, <code class="font-mono bg-amber-950/60 px-1 rounded">S3_ACCESS_KEY_ID</code>, and
+                    <code class="font-mono bg-amber-950/60 px-1 rounded">S3_SECRET_ACCESS_KEY</code>
                     in your environment to enable uploads.
                   </p>
                 </div>

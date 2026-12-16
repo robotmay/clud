@@ -369,7 +369,9 @@ defmodule CludWeb.FilesLive do
           :if={not @storage_configured}
           class="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs text-amber-200"
         >
-          Configure S3 environment variables (`HETZNER_S3_BUCKET`, `HETZNER_S3_ACCESS_KEY`, `HETZNER_S3_SECRET_KEY`) in your environment to enable file uploads.
+          Configure <code class="font-mono bg-amber-950/60 px-1 rounded">S3_ENDPOINT</code>, <code class="font-mono bg-amber-950/60 px-1 rounded">S3_BUCKET</code>, <code class="font-mono bg-amber-950/60 px-1 rounded">S3_ACCESS_KEY_ID</code>, and
+          <code class="font-mono bg-amber-950/60 px-1 rounded">S3_SECRET_ACCESS_KEY</code>
+          in your environment to enable file uploads.
         </div>
 
         <%!-- Folder & File Table --%>
