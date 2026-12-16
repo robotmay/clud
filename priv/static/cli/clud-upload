@@ -1,0 +1,441 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""
+clud-upload: Zero-dependency CLI for uploading, listing, linking, and deleting
+artifacts on a Clud file server.
+
+Stores credentials once in ~/.config/clud/config.json via `clud-upload auth`.
+"""
+
+import argparse
+import concurrent.futures
+import getpass
+import hashlib
+import json
+import mimetypes
+import os
+import stat
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+
+DEFAULT_URL = ""
+HASH_CHUNK_BYTES = 4 * 1024 * 1024
+SUBCOMMANDS = {"upload", "ls", "rm", "link", "auth", "login", "config"}
+
+
+def config_file_path():
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base, "clud", "config.json")
+
+
+def load_config():
+    path = config_file_path()
+    if not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_config(cfg):
+    path = config_file_path()
+    parent = os.path.dirname(path)
+    os.makedirs(parent, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(parent, 0o700)
+    except OSError:
+        pass
+
+    tmp_path = f"{path}.tmp.{os.getpid()}"
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, indent=2)
+            f.write("\n")
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, path)
+    finally:
+        if os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
+def resolve_settings(args, cfg):
+    url = getattr(args, "url", None) or os.environ.get("CLUD_URL") or cfg.get("url") or DEFAULT_URL
+    token = getattr(args, "token", None) or os.environ.get("CLUD_TOKEN") or cfg.get("token") or ""
+    domain = getattr(args, "domain", None) or os.environ.get("CLUD_DOMAIN") or cfg.get("domain")
+    return url.rstrip("/"), token.strip(), (domain.strip() if isinstance(domain, str) and domain.strip() else None)
+
+
+def format_bytes(n):
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if n < 1024 or unit == "TiB":
+            return f"{n} B" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024.0
+
+
+def api_request(base_url, token, method, path, payload=None):
+    url = base_url.rstrip("/") + path
+    data = None
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json",
+    }
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            body = resp.read().decode("utf-8")
+            return json.loads(body) if body else {}
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", errors="replace")
+        try:
+            err = json.loads(raw)
+            msg = err.get("message") or err.get("error") or raw
+        except Exception:
+            msg = raw
+        raise RuntimeError(f"HTTP {e.code} on {method} {path}: {msg}") from e
+
+
+def compute_sha256(local_path):
+    h = hashlib.sha256()
+    with open(local_path, "rb") as f:
+        while True:
+            chunk = f.read(HASH_CHUNK_BYTES)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def put_chunk_to_s3(url, data, content_type=None, retries=3):
+    for attempt in range(1, retries + 1):
+        headers = {"Content-Length": str(len(data))}
+        if content_type:
+            headers["Content-Type"] = content_type
+        req = urllib.request.Request(url, data=data, headers=headers, method="PUT")
+        try:
+            with urllib.request.urlopen(req, timeout=300) as resp:
+                etag = (resp.headers.get("ETag") or "").strip().strip('"')
+                return etag
+        except Exception as e:
+            if attempt >= retries:
+                raise RuntimeError(f"S3 chunk upload failed after {retries} attempts: {e}") from e
+            time.sleep(attempt * 1.5)
+
+
+def upload_part_from_file(local_path, offset, length, url):
+    with open(local_path, "rb") as f:
+        f.seek(offset)
+        data = f.read(length)
+    return put_chunk_to_s3(url, data)
+
+
+def cmd_auth(args, cfg):
+    url = (getattr(args, "url", None) or os.environ.get("CLUD_URL") or cfg.get("url") or DEFAULT_URL).strip().rstrip("/")
+    if not url and sys.stdin.isatty():
+        url = input("Clud server URL (e.g. https://files.example.com): ").strip().rstrip("/")
+    if not url:
+        raise RuntimeError("No server URL provided. Pass --url https://files.example.com or set CLUD_URL.")
+    token = (getattr(args, "auth_token", None) or getattr(args, "token", None) or "").strip()
+    if not token:
+        token = getpass.getpass(f"API token for {url}: ").strip()
+    if not token:
+        raise RuntimeError("No API token provided.")
+
+    stats = api_request(url, token, "GET", "/api/v1/stats")
+
+    new_cfg = dict(cfg)
+    new_cfg["url"] = url
+    new_cfg["token"] = token
+    if getattr(args, "domain", None):
+        new_cfg["domain"] = args.domain.strip()
+
+    save_config(new_cfg)
+    path = config_file_path()
+    mode = oct(stat.S_IMODE(os.stat(path).st_mode))
+    sys.stderr.write(
+        f"Saved credentials to {path} (mode {mode}) for {url} "
+        f"(storage_configured={stats.get('storage_configured')}).\n"
+    )
+
+
+def cmd_config(args, cfg):
+    url, token, domain = resolve_settings(args, cfg)
+    masked = f"{token[:12]}..." if len(token) > 12 else ("(set)" if token else "(not set)")
+    print(f"config_file: {config_file_path()}")
+    print(f"url:         {url or '(not set)'}")
+    print(f"token:       {masked}")
+    print(f"domain:      {domain or '(server primary)'}")
+
+
+def cmd_upload(args, base_url, token, domain):
+    local_path = os.path.abspath(args.local_file)
+    if not os.path.isfile(local_path):
+        raise RuntimeError(f"File not found: {local_path}")
+
+    size_bytes = os.path.getsize(local_path)
+    content_type, _ = mimetypes.guess_type(local_path)
+    content_type = args.content_type or content_type or "application/octet-stream"
+
+    remote_path = (args.remote_path or os.path.basename(local_path)).lstrip("/")
+    sys.stderr.write(f"Hashing {os.path.basename(local_path)} ({format_bytes(size_bytes)})...\n")
+    sha256 = compute_sha256(local_path)
+
+    init_payload = {
+        "path": remote_path,
+        "size_bytes": size_bytes,
+        "sha256": sha256,
+        "content_type": content_type,
+        "create_share_link": True,
+    }
+    if domain:
+        init_payload["domain"] = domain
+    if args.expires:
+        init_payload["expires_in"] = args.expires
+    if args.public:
+        init_payload["is_public"] = True
+    if args.max_downloads is not None:
+        init_payload["max_downloads"] = args.max_downloads
+    if args.password:
+        init_payload["password"] = args.password
+
+    init_data = api_request(base_url, token, "POST", "/api/v1/uploads/init", init_payload)
+    upload_id = init_data["upload_id"]
+
+    completed_parts = []
+    try:
+        if init_data["mode"] == "single":
+            sys.stderr.write("Uploading single object to S3...\n")
+            with open(local_path, "rb") as f:
+                data = f.read()
+            put_chunk_to_s3(init_data["put_url"], data, content_type=content_type)
+        else:
+            part_size = init_data["part_size"]
+            total_parts = init_data["total_parts"]
+            url_map = {p["part_number"]: p["url"] for p in init_data["parts"]}
+
+            for start_part in range(1, total_parts + 1, 100):
+                batch = [p for p in range(start_part, min(start_part + 100, total_parts + 1)) if p not in url_map]
+                if batch:
+                    resp = api_request(
+                        base_url,
+                        token,
+                        "POST",
+                        f"/api/v1/uploads/{upload_id}/parts",
+                        {"part_numbers": batch},
+                    )
+                    for p in resp["parts"]:
+                        url_map[p["part_number"]] = p["url"]
+
+            sys.stderr.write(f"Uploading {total_parts} parts ({format_bytes(part_size)} each)...\n")
+            futures = {}
+            with concurrent.futures.ThreadPoolExecutor(max_workers=args.concurrency) as pool:
+                for part_num in range(1, total_parts + 1):
+                    offset = (part_num - 1) * part_size
+                    length = min(part_size, size_bytes - offset)
+                    fut = pool.submit(upload_part_from_file, local_path, offset, length, url_map[part_num])
+                    futures[fut] = part_num
+
+                done_count = 0
+                for fut in concurrent.futures.as_completed(futures):
+                    part_num = futures[fut]
+                    etag = fut.result()
+                    completed_parts.append({"part_number": part_num, "etag": etag})
+                    done_count += 1
+                    sys.stderr.write(f"\rUploaded part {done_count}/{total_parts}")
+                sys.stderr.write("\n")
+
+        sys.stderr.write("Verifying SHA-256 & finalizing...\n")
+        done = api_request(
+            base_url,
+            token,
+            "POST",
+            f"/api/v1/uploads/{upload_id}/complete",
+            {"parts": sorted(completed_parts, key=lambda p: p["part_number"])},
+        )
+    except Exception:
+        try:
+            api_request(base_url, token, "DELETE", f"/api/v1/uploads/{upload_id}")
+        except Exception:
+            pass
+        raise
+
+    file_obj = done["file"]
+    if args.json:
+        print(json.dumps(file_obj, indent=2))
+    else:
+        print(file_obj.get("direct_url") if args.public and file_obj.get("direct_url") else file_obj.get("download_url"))
+
+
+def cmd_ls(args, base_url, token, domain):
+    folder = (args.path or "").strip("/")
+    qs = f"?domain={urllib.parse.quote(domain)}" if domain else ""
+    api_path = f"/api/v1/files/{urllib.parse.quote(folder)}" if folder else "/api/v1/files"
+    data = api_request(base_url, token, "GET", api_path + qs)
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return
+    if data.get("type") == "file":
+        f = data["file"]
+        print(f"{f['path']}  ({format_bytes(f['size_bytes'])})  {f.get('download_url') or ''}")
+    else:
+        for fl in data.get("folders", []):
+            print(f"{fl['path']}/")
+        for f in data.get("files", []):
+            print(f"{f['path']}  ({format_bytes(f['size_bytes'])})  {f.get('download_url') or ''}")
+
+
+def cmd_rm(args, base_url, token, domain):
+    remote_path = args.path.strip("/")
+    qs = f"?domain={urllib.parse.quote(domain)}" if domain else ""
+    data = api_request(base_url, token, "DELETE", f"/api/v1/files/{urllib.parse.quote(remote_path)}{qs}")
+    print(json.dumps(data) if args.json else f"Deleted {data['path']}")
+
+
+def cmd_link(args, base_url, token, domain):
+    remote_path = args.path.strip("/")
+    qs = f"?domain={urllib.parse.quote(domain)}" if domain else ""
+    info = api_request(base_url, token, "GET", f"/api/v1/files/{urllib.parse.quote(remote_path)}{qs}")
+    if info.get("type") != "file":
+        raise RuntimeError(f"Not a file: {remote_path}")
+    file_id = info["file"]["id"]
+    payload = {}
+    if args.expires:
+        payload["expires_in"] = args.expires
+    if args.max_downloads is not None:
+        payload["max_downloads"] = args.max_downloads
+    if args.password:
+        payload["password"] = args.password
+    if args.label:
+        payload["label"] = args.label
+    res = api_request(base_url, token, "POST", f"/api/v1/files/{file_id}/links", payload)
+    print(json.dumps(res, indent=2) if args.json else res["link"]["url"])
+
+
+def maybe_inject_upload_subcommand(argv):
+    """Allow shorthand `clud-upload ./file.bin [remote/path]` without typing `upload`."""
+    if not argv:
+        return argv
+    i = 0
+    while i < len(argv):
+        tok = argv[i]
+        if tok in ("-h", "--help"):
+            return argv
+        if tok in ("--url", "--token", "--domain"):
+            i += 2
+            continue
+        if tok.startswith("--url=") or tok.startswith("--token=") or tok.startswith("--domain="):
+            i += 1
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        if tok in SUBCOMMANDS:
+            return argv
+        return argv[:i] + ["upload"] + argv[i:]
+    return argv
+
+
+def main():
+    common_global = argparse.ArgumentParser(add_help=False)
+    common_global.add_argument("--url", default=argparse.SUPPRESS, help="Clud server base URL")
+    common_global.add_argument("--token", default=argparse.SUPPRESS, help="API Bearer token")
+
+    parser = argparse.ArgumentParser(
+        prog="clud-upload",
+        description="Clud file server CLI (run `clud-upload auth` once to save credentials)",
+        parents=[common_global],
+    )
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_auth = sub.add_parser("auth", aliases=["login"], parents=[common_global], help="Save server URL and API token to ~/.config/clud/config.json")
+    p_auth.add_argument("auth_token", nargs="?", help="API token (prompts if omitted)")
+    p_auth.add_argument("--domain", help="Default target domain namespace")
+
+    p_cfg = sub.add_parser("config", parents=[common_global], help="Show resolved configuration")
+    p_cfg.add_argument("--domain", help="Override domain")
+
+    p_up = sub.add_parser("upload", parents=[common_global], help="Upload a file (default if subcommand is omitted)")
+    p_up.add_argument("local_file")
+    p_up.add_argument("remote_path", nargs="?")
+    p_up.add_argument("--domain", help="Target domain namespace")
+    p_up.add_argument("--expires", help="Expiry TTL (e.g. 1h, 24h, 7d, never)")
+    p_up.add_argument("--public", action="store_true", help="Enable public direct path")
+    p_up.add_argument("--max-downloads", type=int, help="Max downloads on generated link")
+    p_up.add_argument("--password", help="Password protect generated link")
+    p_up.add_argument("--content-type", help="Override MIME type")
+    p_up.add_argument("--concurrency", type=int, default=4, help="Multipart upload concurrency")
+    p_up.add_argument("--json", action="store_true", help="Output full JSON response")
+
+    p_ls = sub.add_parser("ls", parents=[common_global], help="List files and folders")
+    p_ls.add_argument("path", nargs="?", default="")
+    p_ls.add_argument("--domain")
+    p_ls.add_argument("--json", action="store_true")
+
+    p_rm = sub.add_parser("rm", parents=[common_global], help="Delete a file")
+    p_rm.add_argument("path")
+    p_rm.add_argument("--domain")
+    p_rm.add_argument("--json", action="store_true")
+
+    p_ln = sub.add_parser("link", parents=[common_global], help="Create a new share link for an existing file")
+    p_ln.add_argument("path")
+    p_ln.add_argument("--domain")
+    p_ln.add_argument("--expires")
+    p_ln.add_argument("--max-downloads", type=int)
+    p_ln.add_argument("--password")
+    p_ln.add_argument("--label")
+    p_ln.add_argument("--json", action="store_true")
+
+    args = parser.parse_args(maybe_inject_upload_subcommand(sys.argv[1:]))
+    cfg = load_config()
+
+    try:
+        if args.cmd in ("auth", "login"):
+            cmd_auth(args, cfg)
+            return
+        if args.cmd == "config":
+            cmd_config(args, cfg)
+            return
+
+        base_url, token, domain = resolve_settings(args, cfg)
+        if not base_url:
+            sys.stderr.write(
+                "Error: No server URL configured. Run `clud-upload auth <token> --url https://files.example.com` once "
+                "(or pass --url / set CLUD_URL).\n"
+            )
+            sys.exit(2)
+        if not token:
+            sys.stderr.write(
+                "Error: No API token configured. Run `clud-upload auth <token>` once "
+                "(or pass --token / set CLUD_TOKEN).\n"
+            )
+            sys.exit(2)
+
+        if args.cmd == "upload":
+            cmd_upload(args, base_url, token, domain)
+        elif args.cmd == "ls":
+            cmd_ls(args, base_url, token, domain)
+        elif args.cmd == "rm":
+            cmd_rm(args, base_url, token, domain)
+        elif args.cmd == "link":
+            cmd_link(args, base_url, token, domain)
+    except Exception as exc:
+        sys.stderr.write(f"Error: {exc}\n")
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
