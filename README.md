@@ -5,6 +5,7 @@
 **A self-hosted, multi-domain file sharing server backed by S3 and PostgreSQL.**
 
 [![Licence: MIT](https://img.shields.io/badge/Licence-MIT-22272e.svg)](LICENSE)
+[![Docker Hub](https://img.shields.io/badge/Docker%20Hub-robotmay%2Fclud-0db7ed.svg)](https://hub.docker.com/r/robotmay/clud)
 
 </div>
 
@@ -23,16 +24,22 @@ Most self-hosted file servers either proxy every byte through your app container
 
 ## Self-Hosting Quick Start
 
-Clud ships with a multi-stage `Dockerfile` (Elixir 1.19 / OTP 28) that runs `Clud.Release.migrate` on startup, listens on port `4000`, and exposes a healthcheck at `/health`.
+Prebuilt multi-arch Docker images (`linux/amd64` and `linux/arm64`) live on Docker Hub at [`robotmay/clud`](https://hub.docker.com/r/robotmay/clud). The image runs `Clud.Release.migrate` on startup, listens on port `4000`, and exposes a healthcheck at `/health`.
 
-1. Build and run the image with PostgreSQL and an S3-compatible bucket (Hetzner Object Storage, MinIO, AWS S3, Cloudflare R2, or anything else that speaks S3):
+1. Copy `.env.example` to `.env` and generate a secret key:
 
    ```bash
-   docker build -t clud .
+   cp .env.example .env
    openssl rand -hex 64  # use this for SECRET_KEY_BASE
    ```
 
-2. Set the required environment variables on your container:
+2. Fill in `POSTGRES_PASSWORD`, `PHX_HOST`, `SECRET_KEY_BASE`, and your `S3_*` settings (plus `BOOTSTRAP_ADMIN_EMAIL` and `BOOTSTRAP_ADMIN_PASSWORD` if you want the first admin account created on boot), then bring everything up:
+
+   ```bash
+   docker compose up -d
+   ```
+
+   If you already run PostgreSQL separately, you can pull `robotmay/clud:latest` directly or build from the included `Dockerfile`.
 
    | Variable | Required | Notes |
    |---|---|---|
@@ -97,6 +104,7 @@ curl -fsSL -X PUT "https://files.example.com/api/v1/files/releases/build.tar.gz"
 | `assets/` | Tailwind CSS and client-side streaming SHA-256 / multipart S3 uploader |
 | `bin/clud-upload` | Zero-dependency Python 3 CLI (copied to `priv/static/cli/clud-upload` for serving) |
 | `priv/repo/` | PostgreSQL migrations and local development seed script |
+| `scripts/` | Multi-arch Docker build and release script ([`release-docker.sh`](scripts/release-docker.sh)) |
 
 Local development needs Elixir 1.19+, PostgreSQL, and MinIO (`brew install minio/stable/minio`):
 
@@ -109,6 +117,9 @@ The dev server listens on `http://localhost:4000`, starts a local MinIO instance
 
 ```bash
 mix precommit
+
+# Publish multi-arch Docker Hub image (amd64 + arm64)
+./scripts/release-docker.sh <version>
 ```
 
 ## Contributing and Licence

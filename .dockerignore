@@ -6,3 +6,7 @@ priv/static/assets
 priv/static/cache_manifest.json
 erl_crash.dump
 *.ez
+.env
+.env.example
+docker-compose.yml
+scripts

@@ -59,6 +59,11 @@ COPY --from=builder --chown=nobody:nogroup /app/_build/${MIX_ENV}/rel/clud ./
 
 USER nobody:nogroup
 
+LABEL org.opencontainers.image.title="Clud"
+LABEL org.opencontainers.image.description="Self-hosted multi-domain file sharing server backed by S3 and PostgreSQL"
+LABEL org.opencontainers.image.source="https://github.com/robotmay/clud"
+LABEL org.opencontainers.image.licenses="MIT"
+
 EXPOSE 4000
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=3 \
