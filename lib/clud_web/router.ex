@@ -107,6 +107,7 @@ defmodule CludWeb.Router do
     post "/files/:id/links", FileController, :create_link
     delete "/links/:id", FileController, :revoke_link
 
+    get "/folders/*path", FolderController, :show
     patch "/folders/*path", FolderController, :update
     post "/folders/:id/links", FolderController, :create_link
     delete "/folder-links/:id", FolderController, :revoke_link

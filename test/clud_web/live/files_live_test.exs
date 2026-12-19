@@ -95,4 +95,29 @@ defmodule CludWeb.FilesLiveTest do
     Storage.delete_object(f1.s3_key)
     Storage.delete_object(f2.s3_key)
   end
+
+  test "admin can toggle app_builds mode on a folder download page", %{
+    conn: conn,
+    domain: domain
+  } do
+    {:ok, folder} = Files.create_folder(domain, "desktop-app")
+
+    {:ok, view, _html} = live(conn, ~p"/admin/files/#{domain.id}/desktop-app")
+    refute has_element?(view, "#current-folder-app-builds-badge")
+
+    view |> element("#open-current-folder-page") |> render_click()
+    assert has_element?(view, "#folder-app-builds-checkbox")
+
+    view
+    |> form("#folder-page-form", %{
+      "folder_id" => folder.id,
+      "page_enabled" => "true",
+      "app_builds" => "true",
+      "page_title" => "Desktop App"
+    })
+    |> render_submit()
+
+    assert has_element?(view, "#current-folder-app-builds-badge")
+    assert Files.get_folder!(folder.id).app_builds == true
+  end
 end

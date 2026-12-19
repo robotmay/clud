@@ -3,11 +3,18 @@
     <%!-- Header --%>
     <header class="space-y-4">
       <div class="flex flex-wrap items-center justify-between gap-3">
-        <div class="flex items-center gap-2 text-xs font-mono text-slate-400">
+        <div class="flex flex-wrap items-center gap-2 text-xs font-mono text-slate-400">
           <span class="w-6 h-6 rounded-md bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-400">
             <.icon name="hero-cloud-arrow-down" class="w-3.5 h-3.5" />
           </span>
           <span>{@domain.host}/{@page.folder.path}</span>
+          <span
+            :if={@page.app_builds?}
+            id="app-builds-badge"
+            class="px-2 py-0.5 rounded-full bg-sky-500/15 border border-sky-500/30 text-sky-300 text-[11px] font-sans font-medium"
+          >
+            App Builds
+          </span>
           <span
             :if={@share_link}
             class="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px]"
@@ -16,17 +23,30 @@
           </span>
         </div>
 
+        <% multi_build_featured? =
+          case @page.featured do
+            {:app_release, rel, _} -> rel.build_count > 1
+            _ -> false
+          end %>
+
         <button
           :if={
             @page.total_files > 0 && (is_nil(@share_link) || is_nil(@share_link.password_hash))
           }
           id="copy-latest-url-btn"
           type="button"
-          data-copy-btn={latest_full_url(@base_url, @page, @share_link)}
+          data-copy-btn={
+            if(multi_build_featured?,
+              do: page_full_url(@base_url, @page, @share_link),
+              else: latest_full_url(@base_url, @page, @share_link)
+            )
+          }
           class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-medium text-slate-200 transition cursor-pointer"
         >
           <.icon name="hero-link" class="w-3.5 h-3.5 text-sky-400" />
-          <span data-copy-label>Copy /latest link</span>
+          <span data-copy-label>
+            {if multi_build_featured?, do: "Copy page link", else: "Copy /latest link"}
+          </span>
         </button>
       </div>
 
@@ -43,10 +63,23 @@
       </div>
 
       <div class="flex flex-wrap items-center gap-4 text-xs text-slate-400">
-        <span class="inline-flex items-center gap-1.5">
-          <.icon name="hero-archive-box" class="w-4 h-4 text-slate-500" />
-          {@page.total_files} {if @page.total_files == 1, do: "file", else: "files"}
-        </span>
+        <%= if @page.mode == :app_builds do %>
+          <% total_versions = 1 + length(@page.app_releases) %>
+          <span class="inline-flex items-center gap-1.5">
+            <.icon name="hero-archive-box" class="w-4 h-4 text-slate-500" />
+            {total_versions} {if total_versions == 1, do: "version", else: "versions"} · {@page.total_files} {if @page.total_files ==
+                                                                                                                   1,
+                                                                                                                 do:
+                                                                                                                   "file",
+                                                                                                                 else:
+                                                                                                                   "files"}
+          </span>
+        <% else %>
+          <span class="inline-flex items-center gap-1.5">
+            <.icon name="hero-archive-box" class="w-4 h-4 text-slate-500" />
+            {@page.total_files} {if @page.total_files == 1, do: "file", else: "files"}
+          </span>
+        <% end %>
         <span :if={@page.last_updated_at} class="inline-flex items-center gap-1.5">
           <.icon name="hero-clock" class="w-4 h-4 text-slate-500" />
           Updated {format_relative(@page.last_updated_at)}
@@ -54,8 +87,193 @@
       </div>
     </header>
 
-    <%!-- Featured Latest Section --%>
+    <%!-- Featured Section --%>
     <%= case @page.featured do %>
+      <% {:app_release, release, pinned?} -> %>
+        <section
+          id="featured-download"
+          class="rounded-2xl border border-sky-500/30 bg-gradient-to-b from-slate-900 to-slate-900/70 p-6 shadow-xl shadow-sky-950/20 space-y-5"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class={[
+                "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold tracking-wide uppercase",
+                if(pinned?,
+                  do: "bg-amber-500/15 border border-amber-500/30 text-amber-300",
+                  else: "bg-sky-500/15 border border-sky-500/30 text-sky-300"
+                )
+              ]}>
+                <.icon name="hero-sparkles" class="w-3 h-3" />
+                {if pinned?, do: "Pinned Version", else: "Latest Version"}
+              </span>
+
+              <span class="px-2.5 py-0.5 rounded-full bg-slate-950 border border-slate-700 font-mono text-xs text-white font-semibold">
+                {release.display_version}
+              </span>
+
+              <span
+                :if={release.version && release.build}
+                class="px-2 py-0.5 rounded-full bg-slate-950 border border-slate-800 font-mono text-[11px] text-slate-300"
+              >
+                Build {release.build}
+              </span>
+
+              <span
+                :if={AppBuildParser.channel_label(release.channel)}
+                class={[
+                  "px-2 py-0.5 rounded-full border text-[11px] font-medium",
+                  channel_badge_classes(release.channel)
+                ]}
+              >
+                {AppBuildParser.channel_label(release.channel)}
+              </span>
+
+              <span :if={release.latest_uploaded_at} class="text-xs text-slate-400">
+                {format_relative(release.latest_uploaded_at)}
+              </span>
+            </div>
+
+            <span class="text-xs text-slate-400 font-mono">
+              {release.build_count} {if release.build_count == 1, do: "build", else: "builds"} · {format_bytes(
+                release.total_size_bytes
+              )}
+            </span>
+          </div>
+
+          <div :if={release.platform_groups != []} class="space-y-4">
+            <% visitor_platform = assigns[:visitor_platform] %>
+            <% show_group_header? =
+              length(release.platform_groups) > 1 or
+                (length(release.platform_groups) == 1 and
+                   hd(release.platform_groups).platform != nil) %>
+
+            <div
+              :for={group <- ordered_platform_groups(release.platform_groups, visitor_platform)}
+              class="space-y-2"
+            >
+              <div
+                :if={show_group_header?}
+                class="flex items-center justify-between gap-2 px-1"
+              >
+                <div class="flex items-center gap-2">
+                  <span class="text-xs font-semibold uppercase tracking-wider text-slate-300">
+                    {group.label}
+                  </span>
+                  <span
+                    :if={group.platform && group.platform == visitor_platform}
+                    class="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-semibold uppercase tracking-wide text-emerald-300"
+                  >
+                    Your OS
+                  </span>
+                </div>
+                <span class="text-[11px] text-slate-500 font-mono">
+                  {length(group.items)} {if length(group.items) == 1,
+                    do: "installer",
+                    else: "builds"}
+                </span>
+              </div>
+
+              <div class="divide-y divide-slate-800/80 rounded-xl border border-slate-800 bg-slate-950/60 overflow-hidden">
+                <div
+                  :for={item <- group.items}
+                  class="px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-900/60 transition"
+                >
+                  <div class="min-w-0 space-y-1.5">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span class="text-sm font-semibold text-white">
+                        {build_primary_label(item.parsed, item.file.filename, show_group_header?)}
+                      </span>
+                      <span
+                        :if={AppBuildParser.arch_label(item.parsed.arch, item.parsed.platform)}
+                        class="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-[11px] font-medium text-sky-300"
+                      >
+                        {AppBuildParser.arch_label(item.parsed.arch, item.parsed.platform)}
+                      </span>
+                      <span
+                        :if={item.parsed.format}
+                        class="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 font-mono text-[11px] text-slate-300"
+                      >
+                        {item.parsed.format}
+                      </span>
+                      <span
+                        :if={item.pinned?}
+                        class="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[11px] font-medium text-amber-300"
+                      >
+                        Pinned
+                      </span>
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400">
+                      <span class="font-mono text-slate-300 break-all">{item.file.filename}</span>
+                      <span class="font-mono text-slate-200">
+                        {format_bytes(item.file.size_bytes)}
+                      </span>
+                      <span>{format_upload_date(item.file.inserted_at)}</span>
+                      <span>{item.file.download_count} downloads</span>
+                      <button
+                        type="button"
+                        data-copy-btn={item.file.sha256}
+                        title={"Copy SHA-256: #{item.file.sha256}"}
+                        class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 hover:border-slate-700 font-mono text-[11px] text-slate-300 hover:text-white transition cursor-pointer"
+                      >
+                        sha256:{String.slice(item.file.sha256, 0, 12)}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="flex items-center gap-2 shrink-0">
+                    <% latest_filter_url =
+                      if(is_nil(@share_link) || is_nil(@share_link.password_hash),
+                        do: build_latest_url(@base_url, @page, @share_link, item.parsed),
+                        else: nil
+                      ) %>
+                    <button
+                      :if={latest_filter_url}
+                      type="button"
+                      data-copy-btn={latest_filter_url}
+                      title={"Copy permanent latest link: #{latest_filter_url}"}
+                      class="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] font-medium text-slate-300 hover:text-white transition cursor-pointer"
+                    >
+                      <.icon name="hero-link" class="w-3.5 h-3.5 text-sky-400" />
+                      <span data-copy-label>Latest URL</span>
+                    </button>
+
+                    <a
+                      href={file_download_href(item.file, @share_link)}
+                      class="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs transition shrink-0 shadow-lg shadow-sky-500/10"
+                    >
+                      <.icon name="hero-arrow-down-tray" class="w-3.5 h-3.5" />
+                      <span>Download</span>
+                    </a>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <%!-- Auxiliary Checksums & Metadata --%>
+          <div
+            :if={release.auxiliary_files != []}
+            class="rounded-xl border border-slate-800/80 bg-slate-950/40 px-4 py-3 space-y-2"
+          >
+            <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              Checksums & Metadata
+            </p>
+            <div class="flex flex-wrap gap-2">
+              <a
+                :for={aux <- release.auxiliary_files}
+                href={file_download_href(aux.file, @share_link)}
+                class="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs text-slate-200 transition"
+              >
+                <.icon name="hero-document-text" class="w-3.5 h-3.5 text-slate-400" />
+                <span class="font-mono">{aux.file.filename}</span>
+                <span class="font-mono text-[11px] text-slate-400">
+                  ({format_bytes(aux.file.size_bytes)})
+                </span>
+              </a>
+            </div>
+          </div>
+        </section>
       <% {:file, file, pinned?} -> %>
         <section
           id="featured-download"
@@ -199,6 +417,137 @@
           </p>
         </section>
     <% end %>
+
+    <%!-- Previous App Build Versions --%>
+    <section :if={@page.app_releases != []} id="previous-app-releases" class="space-y-3">
+      <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-400">
+        Previous Versions
+      </h3>
+      <div class="space-y-2.5">
+        <details
+          :for={rel <- @page.app_releases}
+          open={rel.key == @page.latest_stable_key}
+          class="group rounded-xl border border-slate-800 bg-slate-900/60 overflow-hidden"
+        >
+          <summary class="px-4 py-3 flex flex-wrap items-center justify-between gap-3 cursor-pointer hover:bg-slate-800/30 transition list-none">
+            <div class="flex flex-wrap items-center gap-2 min-w-0">
+              <span class="font-mono text-sm font-semibold text-white">
+                {rel.display_version}
+              </span>
+              <span
+                :if={rel.version && rel.build}
+                class="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 font-mono text-[11px] text-slate-300"
+              >
+                Build {rel.build}
+              </span>
+              <span
+                :if={AppBuildParser.channel_label(rel.channel)}
+                class={[
+                  "px-2 py-0.5 rounded-full border text-[10px] font-medium",
+                  channel_badge_classes(rel.channel)
+                ]}
+              >
+                {AppBuildParser.channel_label(rel.channel)}
+              </span>
+              <span
+                :if={rel.key == @page.latest_stable_key}
+                class="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-semibold text-emerald-300"
+              >
+                Latest Stable
+              </span>
+              <span
+                :for={plat <- rel.platforms}
+                class="px-1.5 py-0.5 rounded bg-slate-800/80 text-[10px] text-slate-300"
+              >
+                {AppBuildParser.platform_label(plat)}
+              </span>
+            </div>
+            <div class="flex items-center gap-3 text-xs text-slate-400 shrink-0">
+              <span class="font-mono">
+                {rel.build_count} {if rel.build_count == 1, do: "build", else: "builds"}
+              </span>
+              <span class="font-mono hidden sm:inline">
+                {format_bytes(rel.total_size_bytes)}
+              </span>
+              <span :if={rel.latest_uploaded_at}>{format_relative(rel.latest_uploaded_at)}</span>
+              <.icon
+                name="hero-chevron-down"
+                class="w-4 h-4 text-slate-500 group-open:rotate-180 transition-transform"
+              />
+            </div>
+          </summary>
+
+          <div class="border-t border-slate-800/80 divide-y divide-slate-800/60 bg-slate-950/40">
+            <div
+              :for={item <- rel.builds}
+              class="px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+            >
+              <div class="min-w-0 space-y-1">
+                <div class="flex flex-wrap items-center gap-2 text-xs">
+                  <span class="font-medium text-slate-100">
+                    {build_primary_label(item.parsed, item.file.filename, false)}
+                  </span>
+                  <span
+                    :if={item.parsed.platform}
+                    class="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-[10px] text-slate-300"
+                  >
+                    {AppBuildParser.platform_label(item.parsed.platform)}
+                  </span>
+                  <span
+                    :if={AppBuildParser.arch_label(item.parsed.arch, item.parsed.platform)}
+                    class="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-[10px] text-sky-300"
+                  >
+                    {AppBuildParser.arch_label(item.parsed.arch, item.parsed.platform)}
+                  </span>
+                  <span
+                    :if={item.parsed.format}
+                    class="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 font-mono text-[10px] text-slate-300"
+                  >
+                    {item.parsed.format}
+                  </span>
+                </div>
+                <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400">
+                  <span class="font-mono text-slate-300 truncate">{item.file.filename}</span>
+                  <span class="font-mono">{format_bytes(item.file.size_bytes)}</span>
+                  <button
+                    type="button"
+                    data-copy-btn={item.file.sha256}
+                    title={"Copy SHA-256: #{item.file.sha256}"}
+                    class="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 hover:border-slate-700 font-mono text-[11px] text-slate-400 hover:text-white transition cursor-pointer"
+                  >
+                    sha256:{String.slice(item.file.sha256, 0, 10)}
+                  </button>
+                </div>
+              </div>
+              <a
+                href={file_download_href(item.file, @share_link)}
+                class="inline-flex items-center justify-center gap-1.5 px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 transition shrink-0"
+              >
+                <.icon name="hero-arrow-down-tray" class="w-3.5 h-3.5" />
+                <span>Download</span>
+              </a>
+            </div>
+
+            <div
+              :if={rel.auxiliary_files != []}
+              class="px-4 py-2.5 flex flex-wrap items-center gap-2 bg-slate-950/60"
+            >
+              <span class="text-[11px] text-slate-500 uppercase tracking-wider mr-1">
+                Metadata:
+              </span>
+              <a
+                :for={aux <- rel.auxiliary_files}
+                href={file_download_href(aux.file, @share_link)}
+                class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[11px] font-mono text-slate-300 transition"
+              >
+                <span>{aux.file.filename}</span>
+                <span class="text-slate-500">({format_bytes(aux.file.size_bytes)})</span>
+              </a>
+            </div>
+          </div>
+        </details>
+      </div>
+    </section>
 
     <%!-- Previous Direct Files --%>
     <section :if={@page.other_files != []} id="previous-files" class="space-y-3">

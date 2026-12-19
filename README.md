@@ -82,6 +82,11 @@ clud-upload ./build.tar.gz releases/build.tar.gz --expires 7d
 clud-upload ls releases
 clud-upload link releases/build.tar.gz --max-downloads 3 --expires 24h
 clud-upload rm releases/build.tar.gz
+
+# Configure a folder download page in App Builds mode and create a folder share link
+clud-upload folder set releases --page --app-builds --title "My App" --create
+clud-upload folder show releases
+clud-upload folder link releases --label "Beta testers" --expires 7d
 ```
 
 If you prefer plain `curl`, you can stream an upload directly in one call with SHA-256 verification:

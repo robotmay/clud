@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """
-clud-upload: Zero-dependency CLI for uploading, listing, linking, and deleting
-artifacts on a Clud file server.
+clud-upload: Zero-dependency CLI for uploading, listing, linking, deleting,
+and managing folder download pages, app builds mode, pinning, and folder share
+links on a Clud file server.
 
 Stores credentials once in ~/.config/clud/config.json via `clud-upload auth`.
 """
@@ -24,7 +25,7 @@ import urllib.request
 
 DEFAULT_URL = ""
 HASH_CHUNK_BYTES = 4 * 1024 * 1024
-SUBCOMMANDS = {"upload", "ls", "rm", "link", "auth", "login", "config"}
+SUBCOMMANDS = {"upload", "ls", "rm", "link", "folder", "auth", "login", "config"}
 
 
 def config_file_path():
@@ -81,6 +82,14 @@ def format_bytes(n):
         if n < 1024 or unit == "TiB":
             return f"{n} B" if unit == "B" else f"{n:.1f} {unit}"
         n /= 1024.0
+
+
+def encode_path(remote_path):
+    return urllib.parse.quote(remote_path.strip("/"), safe="/")
+
+
+def domain_query(domain):
+    return f"?domain={urllib.parse.quote(domain)}" if domain else ""
 
 
 def api_request(base_url, token, method, path, payload=None):
@@ -282,8 +291,8 @@ def cmd_upload(args, base_url, token, domain):
 
 def cmd_ls(args, base_url, token, domain):
     folder = (args.path or "").strip("/")
-    qs = f"?domain={urllib.parse.quote(domain)}" if domain else ""
-    api_path = f"/api/v1/files/{urllib.parse.quote(folder)}" if folder else "/api/v1/files"
+    qs = domain_query(domain)
+    api_path = f"/api/v1/files/{encode_path(folder)}" if folder else "/api/v1/files"
     data = api_request(base_url, token, "GET", api_path + qs)
     if args.json:
         print(json.dumps(data, indent=2))
@@ -293,25 +302,27 @@ def cmd_ls(args, base_url, token, domain):
         print(f"{f['path']}  ({format_bytes(f['size_bytes'])})  {f.get('download_url') or ''}")
     else:
         for fl in data.get("folders", []):
-            print(f"{fl['path']}/")
+            tags = []
+            if fl.get("page_enabled"):
+                tags.append("page")
+            if fl.get("app_builds"):
+                tags.append("app-builds")
+            if fl.get("is_public"):
+                tags.append("public")
+            suffix = f"  [{', '.join(tags)}]" if tags else ""
+            print(f"{fl['path']}/{suffix}")
         for f in data.get("files", []):
             print(f"{f['path']}  ({format_bytes(f['size_bytes'])})  {f.get('download_url') or ''}")
 
 
 def cmd_rm(args, base_url, token, domain):
     remote_path = args.path.strip("/")
-    qs = f"?domain={urllib.parse.quote(domain)}" if domain else ""
-    data = api_request(base_url, token, "DELETE", f"/api/v1/files/{urllib.parse.quote(remote_path)}{qs}")
+    qs = domain_query(domain)
+    data = api_request(base_url, token, "DELETE", f"/api/v1/files/{encode_path(remote_path)}{qs}")
     print(json.dumps(data) if args.json else f"Deleted {data['path']}")
 
 
-def cmd_link(args, base_url, token, domain):
-    remote_path = args.path.strip("/")
-    qs = f"?domain={urllib.parse.quote(domain)}" if domain else ""
-    info = api_request(base_url, token, "GET", f"/api/v1/files/{urllib.parse.quote(remote_path)}{qs}")
-    if info.get("type") != "file":
-        raise RuntimeError(f"Not a file: {remote_path}")
-    file_id = info["file"]["id"]
+def build_link_payload(args):
     payload = {}
     if args.expires:
         payload["expires_in"] = args.expires
@@ -321,8 +332,175 @@ def cmd_link(args, base_url, token, domain):
         payload["password"] = args.password
     if args.label:
         payload["label"] = args.label
-    res = api_request(base_url, token, "POST", f"/api/v1/files/{file_id}/links", payload)
+    return payload
+
+
+def cmd_link(args, base_url, token, domain):
+    remote_path = args.path.strip("/")
+    qs = domain_query(domain)
+    info = api_request(base_url, token, "GET", f"/api/v1/files/{encode_path(remote_path)}{qs}")
+    payload = build_link_payload(args)
+
+    if info.get("type") == "file":
+        file_id = info["file"]["id"]
+        res = api_request(base_url, token, "POST", f"/api/v1/files/{file_id}/links", payload)
+        print(json.dumps(res, indent=2) if args.json else res["link"]["url"])
+    elif info.get("type") == "folder" and info.get("folder"):
+        folder_id = info["folder"]["id"]
+        res = api_request(base_url, token, "POST", f"/api/v1/folders/{folder_id}/links", payload)
+        print(json.dumps(res, indent=2) if args.json else res["link"]["url"])
+    else:
+        raise RuntimeError(f"Not a file or folder: {remote_path}")
+
+
+def print_folder_summary(folder, share_links=None):
+    print(f"path:               {folder.get('path')}")
+    print(f"id:                 {folder.get('id')}")
+    print(f"visibility:         {'public' if folder.get('is_public') else 'private'}")
+    print(f"page_enabled:       {'yes' if folder.get('page_enabled') else 'no'}")
+    print(f"app_builds:         {'yes' if folder.get('app_builds') else 'no'}")
+    if folder.get("page_title"):
+        print(f"page_title:         {folder['page_title']}")
+    if folder.get("page_description"):
+        print(f"page_description:   {folder['page_description']}")
+    if folder.get("page_url"):
+        print(f"page_url:           {folder['page_url']}")
+    if folder.get("latest_url"):
+        print(f"latest_url:         {folder['latest_url']}")
+    if folder.get("pinned_file_id"):
+        print(f"pinned_file_id:     {folder['pinned_file_id']}")
+    if folder.get("pinned_subfolder_id"):
+        print(f"pinned_subfolder:   {folder['pinned_subfolder_id']}")
+
+    if share_links is not None:
+        active = [l for l in share_links if not l.get("revoked_at")]
+        print(f"active_links:       {len(active)}")
+        for ln in active:
+            print(format_folder_link_line(ln))
+
+
+def format_folder_link_line(ln):
+    parts = [ln.get("id", ""), ln.get("url", "")]
+    if ln.get("label"):
+        parts.append(f"label={ln['label']}")
+    dl = f"{ln.get('download_count', 0)}"
+    if ln.get("max_downloads") is not None:
+        dl += f"/{ln['max_downloads']}"
+    parts.append(f"downloads={dl}")
+    if ln.get("expires_at"):
+        parts.append(f"expires={ln['expires_at']}")
+    if ln.get("password_protected"):
+        parts.append("password")
+    if ln.get("revoked_at"):
+        parts.append("REVOKED")
+    return "  " + "  ".join(parts)
+
+
+def resolve_pin_target(base_url, token, domain, folder_path, target):
+    qs = domain_query(domain)
+    clean_folder = folder_path.strip("/")
+    clean_target = target.strip("/")
+    info = api_request(base_url, token, "GET", f"/api/v1/files/{encode_path(clean_folder)}{qs}")
+
+    if info.get("type") != "folder":
+        raise RuntimeError(f"Not a folder: {clean_folder}")
+
+    for fl in info.get("folders", []):
+        if target == fl.get("id") or target == fl.get("name") or clean_target == fl.get("path"):
+            return {"pinned_subfolder_id": fl["id"], "pinned_file_id": None}
+
+    for f in info.get("files", []):
+        if target == f.get("id") or target == f.get("filename") or clean_target == f.get("path"):
+            return {"pinned_file_id": f["id"], "pinned_subfolder_id": None}
+
+    if "/" in clean_target:
+        sub_path = clean_target if clean_target.startswith(clean_folder + "/") else f"{clean_folder}/{clean_target}"
+        try:
+            sub_info = api_request(base_url, token, "GET", f"/api/v1/files/{encode_path(sub_path)}{qs}")
+            if sub_info.get("type") == "file" and sub_info.get("file"):
+                return {"pinned_file_id": sub_info["file"]["id"], "pinned_subfolder_id": None}
+        except RuntimeError:
+            pass
+
+    raise RuntimeError(f"Pin target not found inside '{clean_folder}': {target}")
+
+
+def cmd_folder_show(args, base_url, token, domain):
+    folder_path = args.path.strip("/")
+    qs = domain_query(domain)
+    data = api_request(base_url, token, "GET", f"/api/v1/folders/{encode_path(folder_path)}{qs}")
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return
+    print_folder_summary(data["folder"], data.get("share_links", []))
+
+
+def cmd_folder_set(args, base_url, token, domain):
+    folder_path = args.path.strip("/")
+    payload = {}
+
+    if args.page_enabled is not None:
+        payload["page_enabled"] = args.page_enabled
+    if args.app_builds is not None:
+        payload["app_builds"] = args.app_builds
+    if args.is_public is not None:
+        payload["is_public"] = args.is_public
+    if args.title is not None:
+        payload["page_title"] = args.title
+    if args.description is not None:
+        payload["page_description"] = args.description
+    if args.unpin:
+        payload["pinned_file_id"] = None
+        payload["pinned_subfolder_id"] = None
+    elif args.pin is not None:
+        payload.update(resolve_pin_target(base_url, token, domain, folder_path, args.pin))
+
+    if not payload:
+        raise RuntimeError(
+            "Nothing to update. Pass at least one flag (e.g. --page, --app-builds, --public, --title, --description, --pin, or --unpin)."
+        )
+
+    if args.create:
+        payload["create_if_missing"] = True
+
+    qs = domain_query(domain)
+    data = api_request(base_url, token, "PATCH", f"/api/v1/folders/{encode_path(folder_path)}{qs}", payload)
+    if args.json:
+        print(json.dumps(data, indent=2))
+        return
+    print_folder_summary(data["folder"])
+
+
+def cmd_folder_link(args, base_url, token, domain):
+    folder_path = args.path.strip("/")
+    qs = domain_query(domain)
+    info = api_request(base_url, token, "GET", f"/api/v1/folders/{encode_path(folder_path)}{qs}")
+    folder_id = info["folder"]["id"]
+    payload = build_link_payload(args)
+    res = api_request(base_url, token, "POST", f"/api/v1/folders/{folder_id}/links", payload)
     print(json.dumps(res, indent=2) if args.json else res["link"]["url"])
+
+
+def cmd_folder_links(args, base_url, token, domain):
+    folder_path = args.path.strip("/")
+    qs = domain_query(domain)
+    info = api_request(base_url, token, "GET", f"/api/v1/folders/{encode_path(folder_path)}{qs}")
+    links = info.get("share_links", [])
+    if not args.all:
+        links = [l for l in links if not l.get("revoked_at")]
+    if args.json:
+        print(json.dumps({"folder": info["folder"], "share_links": links}, indent=2))
+        return
+    if not links:
+        print("No folder share links.")
+        return
+    for ln in links:
+        print(format_folder_link_line(ln).lstrip())
+
+
+def cmd_folder_revoke_link(args, base_url, token, _domain):
+    data = api_request(base_url, token, "DELETE", f"/api/v1/folder-links/{urllib.parse.quote(args.link_id)}")
+    print(json.dumps(data) if args.json else f"Revoked folder link {args.link_id}")
 
 
 def maybe_inject_upload_subcommand(argv):
@@ -390,7 +568,7 @@ def main():
     p_rm.add_argument("--domain")
     p_rm.add_argument("--json", action="store_true")
 
-    p_ln = sub.add_parser("link", parents=[common_global], help="Create a new share link for an existing file")
+    p_ln = sub.add_parser("link", parents=[common_global], help="Create a new share link for an existing file or folder")
     p_ln.add_argument("path")
     p_ln.add_argument("--domain")
     p_ln.add_argument("--expires")
@@ -398,6 +576,53 @@ def main():
     p_ln.add_argument("--password")
     p_ln.add_argument("--label")
     p_ln.add_argument("--json", action="store_true")
+
+    p_fl = sub.add_parser("folder", parents=[common_global], help="Manage folder download pages, app builds mode, pinning, and folder share links")
+    fl_sub = p_fl.add_subparsers(dest="folder_cmd", required=True)
+
+    p_fl_show = fl_sub.add_parser("show", parents=[common_global], help="Show folder settings and share links")
+    p_fl_show.add_argument("path")
+    p_fl_show.add_argument("--domain")
+    p_fl_show.add_argument("--json", action="store_true")
+
+    p_fl_set = fl_sub.add_parser("set", aliases=["update"], parents=[common_global], help="Configure folder page, app builds mode, visibility, and pins")
+    p_fl_set.add_argument("path")
+    g_page = p_fl_set.add_mutually_exclusive_group()
+    g_page.add_argument("--page", dest="page_enabled", action="store_true", default=None, help="Enable public download page")
+    g_page.add_argument("--no-page", dest="page_enabled", action="store_false", default=None, help="Disable public download page")
+    g_app = p_fl_set.add_mutually_exclusive_group()
+    g_app.add_argument("--app-builds", dest="app_builds", action="store_true", default=None, help="Enable app builds parsing and grouped downloads")
+    g_app.add_argument("--no-app-builds", dest="app_builds", action="store_false", default=None, help="Disable app builds mode")
+    g_pub = p_fl_set.add_mutually_exclusive_group()
+    g_pub.add_argument("--public", dest="is_public", action="store_true", default=None, help="Make folder public for direct file access")
+    g_pub.add_argument("--no-public", dest="is_public", action="store_false", default=None, help="Make folder private")
+    p_fl_set.add_argument("--title", help="Custom download page title (empty string clears)")
+    p_fl_set.add_argument("--description", help="Custom download page description (empty string clears)")
+    g_pin = p_fl_set.add_mutually_exclusive_group()
+    g_pin.add_argument("--pin", help="Pin a file or subfolder (by name, path, or UUID) as latest")
+    g_pin.add_argument("--unpin", action="store_true", help="Clear pinned file/subfolder override")
+    p_fl_set.add_argument("--create", action="store_true", help="Create the folder if it does not exist yet")
+    p_fl_set.add_argument("--domain")
+    p_fl_set.add_argument("--json", action="store_true")
+
+    p_fl_link = fl_sub.add_parser("link", parents=[common_global], help="Create a folder share link (/s/<token>)")
+    p_fl_link.add_argument("path")
+    p_fl_link.add_argument("--domain")
+    p_fl_link.add_argument("--expires")
+    p_fl_link.add_argument("--max-downloads", type=int)
+    p_fl_link.add_argument("--password")
+    p_fl_link.add_argument("--label")
+    p_fl_link.add_argument("--json", action="store_true")
+
+    p_fl_links = fl_sub.add_parser("links", parents=[common_global], help="List folder share links")
+    p_fl_links.add_argument("path")
+    p_fl_links.add_argument("--all", action="store_true", help="Include revoked links")
+    p_fl_links.add_argument("--domain")
+    p_fl_links.add_argument("--json", action="store_true")
+
+    p_fl_rev = fl_sub.add_parser("revoke-link", parents=[common_global], help="Revoke a folder share link by ID")
+    p_fl_rev.add_argument("link_id")
+    p_fl_rev.add_argument("--json", action="store_true")
 
     args = parser.parse_args(maybe_inject_upload_subcommand(sys.argv[1:]))
     cfg = load_config()
@@ -432,6 +657,17 @@ def main():
             cmd_rm(args, base_url, token, domain)
         elif args.cmd == "link":
             cmd_link(args, base_url, token, domain)
+        elif args.cmd == "folder":
+            if args.folder_cmd == "show":
+                cmd_folder_show(args, base_url, token, domain)
+            elif args.folder_cmd in ("set", "update"):
+                cmd_folder_set(args, base_url, token, domain)
+            elif args.folder_cmd == "link":
+                cmd_folder_link(args, base_url, token, domain)
+            elif args.folder_cmd == "links":
+                cmd_folder_links(args, base_url, token, domain)
+            elif args.folder_cmd == "revoke-link":
+                cmd_folder_revoke_link(args, base_url, token, domain)
     except Exception as exc:
         sys.stderr.write(f"Error: {exc}\n")
         sys.exit(1)

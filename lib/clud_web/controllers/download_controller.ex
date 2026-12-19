@@ -88,6 +88,9 @@ defmodule CludWeb.DownloadController do
 
           case Files.resolve_public_folder_latest(domain, parent_path,
                  match: match,
+                 platform: conn.params["platform"],
+                 arch: conn.params["arch"],
+                 ext: conn.params["ext"],
                  inline: inline?,
                  request_meta: request_meta(conn)
                ) do

@@ -963,9 +963,18 @@ defmodule Clud.Files do
     inline? = Keyword.get(opts, :inline, false)
     req_meta = Keyword.get(opts, :request_meta, %{})
     match = Keyword.get(opts, :match)
+    platform = Keyword.get(opts, :platform)
+    arch = Keyword.get(opts, :arch)
+    ext = Keyword.get(opts, :ext)
 
     with {:ok, page_data} <- resolve_public_folder_page(domain, raw_folder_path),
-         {:ok, file} <- DownloadPage.resolve_latest_file(page_data, match: match) do
+         {:ok, file} <-
+           DownloadPage.resolve_latest_file(page_data,
+             match: match,
+             platform: platform,
+             arch: arch,
+             ext: ext
+           ) do
       now_sec = DateTime.truncate(DateTime.utc_now(), :second)
       record_download(file, nil, "folder_page_latest", req_meta, now_sec)
 
@@ -1120,11 +1129,20 @@ defmodule Clud.Files do
     inline? = Keyword.get(opts, :inline, false)
     req_meta = Keyword.get(opts, :request_meta, %{})
     match = Keyword.get(opts, :match)
+    platform = Keyword.get(opts, :platform)
+    arch = Keyword.get(opts, :arch)
+    ext = Keyword.get(opts, :ext)
     now = DateTime.utc_now()
 
     with {:ok, link} <- verify_folder_share_link(token, opts),
          page_data = DownloadPage.build_page_data(link.folder),
-         {:ok, file} <- DownloadPage.resolve_latest_file(page_data, match: match) do
+         {:ok, file} <-
+           DownloadPage.resolve_latest_file(page_data,
+             match: match,
+             platform: platform,
+             arch: arch,
+             ext: ext
+           ) do
       increment_and_presign_folder_share(link, file, inline?, req_meta, now)
     end
   end

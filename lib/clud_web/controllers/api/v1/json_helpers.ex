@@ -132,6 +132,7 @@ defmodule CludWeb.Api.V1.JsonHelpers do
       path: folder.path,
       is_public: folder.is_public,
       page_enabled: folder.page_enabled,
+      app_builds: folder.app_builds,
       page_title: folder.page_title,
       page_description: folder.page_description,
       pinned_file_id: folder.pinned_file_id,

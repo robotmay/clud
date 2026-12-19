@@ -14,6 +14,7 @@ defmodule Clud.Files.Folder do
     field :is_public, :boolean, default: false
     field :default_ttl_seconds, :integer
     field :page_enabled, :boolean, default: false
+    field :app_builds, :boolean, default: false
     field :page_title, :string
     field :page_description, :string
 
@@ -51,6 +52,7 @@ defmodule Clud.Files.Folder do
     folder
     |> cast(attrs, [
       :page_enabled,
+      :app_builds,
       :page_title,
       :page_description,
       :pinned_file_id,

@@ -2,7 +2,7 @@ defmodule CludWeb.FolderDownloadController do
   use CludWeb, :controller
 
   alias Clud.Files
-  alias Clud.Files.FolderShareLink
+  alias Clud.Files.{AppBuildParser, FolderShareLink}
   alias CludWeb.Api.V1.JsonHelpers
   alias CludWeb.{ClientIP, RateLimiter}
 
@@ -14,7 +14,8 @@ defmodule CludWeb.FolderDownloadController do
       page: page_data,
       share_link: nil,
       domain: page_data.domain,
-      base_url: JsonHelpers.base_url_for(conn, page_data.domain)
+      base_url: JsonHelpers.base_url_for(conn, page_data.domain),
+      visitor_platform: visitor_platform(conn)
     )
   end
 
@@ -33,7 +34,8 @@ defmodule CludWeb.FolderDownloadController do
           page: page_data,
           share_link: link,
           domain: page_data.domain,
-          base_url: JsonHelpers.base_url_for(conn, page_data.domain)
+          base_url: JsonHelpers.base_url_for(conn, page_data.domain),
+          visitor_platform: visitor_platform(conn)
         )
 
       other ->
@@ -78,6 +80,9 @@ defmodule CludWeb.FolderDownloadController do
       domain: domain,
       unlocked_fingerprint: unlocked_fp,
       match: params["match"],
+      platform: params["platform"],
+      arch: params["arch"],
+      ext: params["ext"],
       inline: inline?,
       request_meta: request_meta(conn)
     )
@@ -181,6 +186,12 @@ defmodule CludWeb.FolderDownloadController do
   end
 
   defp unlock_session_key(token), do: "folder_share_unlock:#{token}"
+
+  defp visitor_platform(conn) do
+    ua = get_req_header(conn, "user-agent") |> List.first()
+    ch = get_req_header(conn, "sec-ch-ua-platform") |> List.first()
+    AppBuildParser.detect_visitor_platform(ua, ch)
+  end
 
   defp request_meta(conn) do
     %{

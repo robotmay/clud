@@ -143,9 +143,11 @@ defmodule CludWeb.FilesLive do
   def handle_event("save_folder_page", params, socket) do
     folder = Files.get_folder!(params["folder_id"])
     page_enabled = params["page_enabled"] in ["true", "on", "1"]
+    app_builds = params["app_builds"] in ["true", "on", "1"]
 
     case Files.update_folder_page(folder, %{
            page_enabled: page_enabled,
+           app_builds: app_builds,
            page_title: params["page_title"],
            page_description: params["page_description"]
          }) do
@@ -508,6 +510,14 @@ defmodule CludWeb.FilesLive do
               {if @current_folder.page_enabled, do: "Public Page Live", else: "Public Page Off"}
             </span>
 
+            <span
+              :if={@current_folder.app_builds}
+              id="current-folder-app-builds-badge"
+              class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-sky-500/15 border border-sky-500/30 text-sky-300 font-medium"
+            >
+              App Builds
+            </span>
+
             <span class="text-slate-400">
               {Enum.count(@current_folder.folder_share_links, &is_nil(&1.revoked_at))} private share {if Enum.count(
                                                                                                            @current_folder.folder_share_links,
@@ -666,6 +676,12 @@ defmodule CludWeb.FilesLive do
                         class="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-[10px] font-medium text-sky-300"
                       >
                         Page
+                      </span>
+                      <span
+                        :if={folder.app_builds}
+                        class="px-1.5 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-[10px] font-medium text-indigo-300"
+                      >
+                        App Builds
                       </span>
                     </div>
                   </td>
@@ -1055,6 +1071,23 @@ defmodule CludWeb.FilesLive do
               >
                 This path starts with a reserved route prefix. Use a Folder Share Link below instead.
               </p>
+
+              <div class="rounded-lg bg-slate-900/50 border border-slate-800/80 p-3 space-y-1">
+                <label class="flex items-center gap-2 text-xs font-medium text-slate-200 cursor-pointer">
+                  <input
+                    id="folder-app-builds-checkbox"
+                    type="checkbox"
+                    name="app_builds"
+                    value="true"
+                    checked={@editing_page_folder.app_builds}
+                    class="rounded border-slate-700 bg-slate-900 text-sky-500"
+                  />
+                  <span>App builds directory</span>
+                </label>
+                <p class="text-[11px] text-slate-400 pl-6">
+                  Parse version numbers, build numbers, platform, and architecture from filenames and release subfolders to group downloads clearly.
+                </p>
+              </div>
 
               <div
                 :if={@editing_page_folder.page_enabled}

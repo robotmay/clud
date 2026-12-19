@@ -271,11 +271,15 @@ defmodule CludWeb.Api.V1.FileController do
 
         _ ->
           case Files.list_folder_contents(domain, clean_path) do
-            {:ok, %{folders: folders, files: files}} ->
+            {:ok, %{folder: current_folder, folders: folders, files: files}} ->
               json(conn, %{
                 type: "folder",
                 domain: domain.host,
                 path: clean_path || "",
+                folder:
+                  if(current_folder,
+                    do: JsonHelpers.serialize_folder(conn, domain, current_folder)
+                  ),
                 folders: Enum.map(folders, &JsonHelpers.serialize_folder(conn, domain, &1)),
                 files: Enum.map(files, &JsonHelpers.serialize_file(conn, &1))
               })
