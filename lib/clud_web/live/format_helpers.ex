@@ -65,4 +65,17 @@ defmodule CludWeb.FormatHelpers do
     encoded = path |> String.split("/") |> Enum.map_join("/", &URI.encode/1)
     "#{scheme}://#{domain_host}/#{encoded}"
   end
+
+  def folder_page_url(domain_host, path), do: direct_url(domain_host, path)
+
+  def folder_latest_url(domain_host, path), do: "#{direct_url(domain_host, path)}/latest"
+
+  def folder_share_url(domain_host, token) do
+    scheme = if domain_host in ["localhost", "127.0.0.1"], do: "http", else: "https"
+    "#{scheme}://#{domain_host}/s/#{token}"
+  end
+
+  def folder_share_latest_url(domain_host, token) do
+    "#{folder_share_url(domain_host, token)}/latest"
+  end
 end

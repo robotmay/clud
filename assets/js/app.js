@@ -38,6 +38,23 @@ topbar.config({barColors: {0: "#29d"}, shadowColor: "rgba(0, 0, 0, .3)"})
 window.addEventListener("phx:page-loading-start", _info => topbar.show(300))
 window.addEventListener("phx:page-loading-stop", _info => topbar.hide())
 
+// Delegated copy-to-clipboard for static controller pages (e.g. download pages)
+document.addEventListener("click", async e => {
+  const btn = e.target.closest("[data-copy-btn]")
+  if (!btn) return
+  const text = btn.dataset.copyBtn
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+    const labelEl = btn.querySelector("[data-copy-label]") || btn
+    const orig = labelEl.textContent
+    labelEl.textContent = "Copied!"
+    setTimeout(() => {
+      labelEl.textContent = orig
+    }, 1500)
+  } catch (_err) {}
+})
+
 // connect if there are any LiveViews on the page
 liveSocket.connect()
 

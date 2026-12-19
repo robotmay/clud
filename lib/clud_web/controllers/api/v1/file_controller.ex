@@ -235,7 +235,7 @@ defmodule CludWeb.Api.V1.FileController do
           json(conn, %{
             domain: domain.host,
             path: prefix || "",
-            folders: Enum.map(folders, &serialize_folder/1),
+            folders: Enum.map(folders, &JsonHelpers.serialize_folder(conn, domain, &1)),
             files: Enum.map(files, &JsonHelpers.serialize_file(conn, &1))
           })
 
@@ -276,7 +276,7 @@ defmodule CludWeb.Api.V1.FileController do
                 type: "folder",
                 domain: domain.host,
                 path: clean_path || "",
-                folders: Enum.map(folders, &serialize_folder/1),
+                folders: Enum.map(folders, &JsonHelpers.serialize_folder(conn, domain, &1)),
                 files: Enum.map(files, &JsonHelpers.serialize_file(conn, &1))
               })
 
@@ -410,13 +410,4 @@ defmodule CludWeb.Api.V1.FileController do
 
   defp error_code(atom) when is_atom(atom), do: Atom.to_string(atom)
   defp error_code(_), do: "error"
-
-  defp serialize_folder(folder) do
-    %{
-      id: folder.id,
-      name: folder.name,
-      path: folder.path,
-      is_public: folder.is_public
-    }
-  end
 end

@@ -66,7 +66,7 @@ defmodule CludWeb.Api.V1.JsonHelpers do
     encoded_path = file.path |> String.split("/") |> Enum.map_join("/", &URI.encode/1)
 
     direct_url =
-      if(file.is_public or (file.folder && file.folder.is_public),
+      if(file.is_public or (file.folder && (file.folder.is_public or file.folder.page_enabled)),
         do: "#{base}/#{encoded_path}",
         else: nil
       )
@@ -122,6 +122,42 @@ defmodule CludWeb.Api.V1.JsonHelpers do
     }
   end
 
+  def serialize_folder(conn, domain, folder) do
+    base = base_url_for(conn, domain)
+    encoded_path = folder.path |> String.split("/") |> Enum.map_join("/", &URI.encode/1)
+
+    %{
+      id: folder.id,
+      name: folder.name,
+      path: folder.path,
+      is_public: folder.is_public,
+      page_enabled: folder.page_enabled,
+      page_title: folder.page_title,
+      page_description: folder.page_description,
+      pinned_file_id: folder.pinned_file_id,
+      pinned_subfolder_id: folder.pinned_subfolder_id,
+      page_url: if(folder.page_enabled, do: "#{base}/#{encoded_path}", else: nil),
+      latest_url: if(folder.page_enabled, do: "#{base}/#{encoded_path}/latest", else: nil)
+    }
+  end
+
+  def serialize_folder_link(conn, domain, link) do
+    base = base_url_for(conn, domain)
+
+    %{
+      id: link.id,
+      token: link.token,
+      url: "#{base}/s/#{link.token}",
+      latest_url: "#{base}/s/#{link.token}/latest",
+      label: link.label,
+      password_protected: not is_nil(link.password_hash),
+      expires_at: link.expires_at,
+      max_downloads: link.max_downloads,
+      download_count: link.download_count,
+      revoked_at: link.revoked_at
+    }
+  end
+
   def format_error(:storage_unconfigured),
     do: {:service_unavailable, "S3 object storage is not configured yet."}
 
@@ -131,6 +167,10 @@ defmodule CludWeb.Api.V1.JsonHelpers do
     do: {:forbidden, "API token is not permitted for this scope, domain, or folder."}
 
   def format_error(:invalid_path), do: {:unprocessable_entity, "Invalid file or folder path."}
+
+  def format_error(:invalid_pin),
+    do: {:unprocessable_entity, "Pinned file or subfolder must belong to this folder."}
+
   def format_error(:invalid_size), do: {:unprocessable_entity, "Invalid file size."}
 
   def format_error(:invalid_sha256),

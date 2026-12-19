@@ -7,7 +7,17 @@ defmodule Clud.Files do
   require Logger
 
   alias Clud.Domains.Domain
-  alias Clud.Files.{DownloadEvent, Folder, PathUtil, ShareLink, StoredFile}
+
+  alias Clud.Files.{
+    DownloadEvent,
+    DownloadPage,
+    Folder,
+    FolderShareLink,
+    PathUtil,
+    ShareLink,
+    StoredFile
+  }
+
   alias Clud.Repo
   alias Clud.Storage
   alias Clud.Workers.{DeleteS3ObjectWorker, VerifyHashWorker}
@@ -35,7 +45,9 @@ defmodule Clud.Files do
     with {:ok, %{path: clean_folder_path}} <- PathUtil.parse_folder_path(folder_path) do
       current_folder =
         if clean_folder_path do
-          Repo.get_by(Folder, domain_id: domain.id, path: clean_folder_path)
+          Folder
+          |> preload([:domain, :parent, :folder_share_links, :pinned_file, :pinned_subfolder])
+          |> Repo.get_by(domain_id: domain.id, path: clean_folder_path)
         else
           nil
         end
@@ -49,6 +61,7 @@ defmodule Clud.Files do
           Folder
           |> where([f], f.domain_id == ^domain.id)
           |> filter_parent_id(parent_id)
+          |> preload([:folder_share_links])
           |> order_by([f], asc: f.name)
           |> Repo.all()
 
@@ -138,6 +151,127 @@ defmodule Clud.Files do
     |> Folder.changeset(%{is_public: not folder.is_public})
     |> Repo.update()
   end
+
+  def get_folder(id) do
+    Folder
+    |> preload([:domain, :parent, :folder_share_links, :pinned_file, :pinned_subfolder])
+    |> Repo.get(id)
+  end
+
+  def get_folder!(id) do
+    Folder
+    |> preload([:domain, :parent, :folder_share_links, :pinned_file, :pinned_subfolder])
+    |> Repo.get!(id)
+  end
+
+  def get_folder_by_path(%Domain{} = domain, raw_path) do
+    with {:ok, %{path: clean_path}} when is_binary(clean_path) <-
+           PathUtil.parse_folder_path(raw_path) do
+      Folder
+      |> preload([:domain, :parent, :folder_share_links, :pinned_file, :pinned_subfolder])
+      |> Repo.get_by(domain_id: domain.id, path: clean_path)
+    else
+      _ -> nil
+    end
+  end
+
+  def update_folder_page(%Folder{} = folder, attrs) when is_map(attrs) do
+    with {:ok, normalized} <- validate_folder_pin_attrs(folder, attrs) do
+      res =
+        folder
+        |> Folder.page_changeset(normalized)
+        |> Repo.update()
+
+      with {:ok, updated} <- res do
+        updated =
+          Repo.preload(
+            updated,
+            [:domain, :parent, :folder_share_links, :pinned_file, :pinned_subfolder],
+            force: true
+          )
+
+        broadcast(:folder_updated, %{
+          id: updated.id,
+          domain_id: updated.domain_id,
+          path: updated.path
+        })
+
+        {:ok, updated}
+      end
+    end
+  end
+
+  def pin_folder_file(%Folder{} = folder, file_id) when is_binary(file_id) do
+    update_folder_page(folder, %{pinned_file_id: file_id, pinned_subfolder_id: nil})
+  end
+
+  def pin_folder_subfolder(%Folder{} = folder, subfolder_id) when is_binary(subfolder_id) do
+    update_folder_page(folder, %{pinned_file_id: nil, pinned_subfolder_id: subfolder_id})
+  end
+
+  def clear_folder_pin(%Folder{} = folder) do
+    update_folder_page(folder, %{pinned_file_id: nil, pinned_subfolder_id: nil})
+  end
+
+  defp validate_folder_pin_attrs(folder, attrs) do
+    pinned_file_id = fetch_attr(attrs, :pinned_file_id, folder.pinned_file_id)
+    pinned_subfolder_id = fetch_attr(attrs, :pinned_subfolder_id, folder.pinned_subfolder_id)
+
+    with :ok <- check_pinned_file(folder, pinned_file_id),
+         :ok <- check_pinned_subfolder(folder, pinned_subfolder_id) do
+      {:ok, attrs}
+    end
+  end
+
+  defp fetch_attr(attrs, key, default) do
+    str_key = Atom.to_string(key)
+
+    cond do
+      Map.has_key?(attrs, key) -> Map.get(attrs, key)
+      Map.has_key?(attrs, str_key) -> Map.get(attrs, str_key)
+      true -> default
+    end
+  end
+
+  defp check_pinned_file(_folder, nil), do: :ok
+  defp check_pinned_file(_folder, ""), do: :ok
+
+  defp check_pinned_file(%Folder{} = folder, file_id) when is_binary(file_id) do
+    case Repo.get(StoredFile, file_id) |> Repo.preload(:folder) do
+      %StoredFile{
+        domain_id: dom_id,
+        upload_status: status,
+        folder: %Folder{} = file_folder
+      }
+      when dom_id == folder.domain_id and status in ["ready", "verifying"] ->
+        if file_folder.id == folder.id or file_folder.parent_id == folder.id do
+          :ok
+        else
+          {:error, :invalid_pin}
+        end
+
+      _ ->
+        {:error, :invalid_pin}
+    end
+  end
+
+  defp check_pinned_file(_, _), do: {:error, :invalid_pin}
+
+  defp check_pinned_subfolder(_folder, nil), do: :ok
+  defp check_pinned_subfolder(_folder, ""), do: :ok
+
+  defp check_pinned_subfolder(%Folder{} = folder, subfolder_id) when is_binary(subfolder_id) do
+    case Repo.get(Folder, subfolder_id) do
+      %Folder{domain_id: dom_id, parent_id: parent_id}
+      when dom_id == folder.domain_id and parent_id == folder.id ->
+        :ok
+
+      _ ->
+        {:error, :invalid_pin}
+    end
+  end
+
+  defp check_pinned_subfolder(_, _), do: {:error, :invalid_pin}
 
   def delete_folder(%Domain{} = domain, %Folder{} = folder) do
     prefix = folder.path <> "/%"
@@ -403,6 +537,13 @@ defmodule Clud.Files do
           })
           |> Repo.update()
 
+        if old_files != [] do
+          old_ids = Enum.map(old_files, & &1.id)
+
+          from(fl in Folder, where: fl.pinned_file_id in ^old_ids)
+          |> Repo.update_all(set: [pinned_file_id: ready_file.id])
+        end
+
         share_link = maybe_create_initial_share_link(file, ready_file)
 
         {ready_file, share_link, Enum.map(old_files, & &1.s3_key)}
@@ -551,7 +692,7 @@ defmodule Clud.Files do
           f.domain_id == ^domain.id and f.path == ^clean_path and
             f.upload_status in ["ready", "verifying"] and
             (is_nil(f.expires_at) or f.expires_at > ^now),
-        preload: [:domain, :folder, :share_links],
+        preload: [:domain, :share_links, folder: :parent],
         limit: 1
       )
       |> Repo.one()
@@ -601,6 +742,9 @@ defmodule Clud.Files do
       Repo.transaction(fn ->
         from(l in ShareLink, where: l.stored_file_id == ^file.id and is_nil(l.revoked_at))
         |> Repo.update_all(set: [revoked_at: DateTime.truncate(DateTime.utc_now(), :second)])
+
+        from(fl in Folder, where: fl.pinned_file_id == ^file.id)
+        |> Repo.update_all(set: [pinned_file_id: nil])
 
         from(f in StoredFile, where: f.id == ^file.id)
         |> Repo.update_all(set: [upload_status: "deleted"])
@@ -769,13 +913,10 @@ defmodule Clud.Files do
 
     case get_active_file_by_path(domain, raw_path) do
       %StoredFile{upload_status: "verifying"} = file ->
-        folder_public? = file.folder != nil and file.folder.is_public
-        if file.is_public or folder_public?, do: {:error, :verifying}, else: {:error, :not_found}
+        if file_publicly_accessible?(file), do: {:error, :verifying}, else: {:error, :not_found}
 
       %StoredFile{upload_status: "ready"} = file ->
-        folder_public? = file.folder != nil and file.folder.is_public
-
-        if file.is_public or folder_public? do
+        if file_publicly_accessible?(file) do
           now_sec = DateTime.truncate(DateTime.utc_now(), :second)
           record_download(file, nil, "direct_public", req_meta, now_sec)
 
@@ -797,6 +938,256 @@ defmodule Clud.Files do
     end
   end
 
+  defp file_publicly_accessible?(%StoredFile{is_public: true}), do: true
+
+  defp file_publicly_accessible?(%StoredFile{folder: %Folder{} = folder}) do
+    folder.is_public or folder.page_enabled or
+      (folder.parent != nil and folder.parent.page_enabled)
+  end
+
+  defp file_publicly_accessible?(_), do: false
+
+  ## Folder Download Pages & Folder Share Links
+
+  def resolve_public_folder_page(%Domain{} = domain, raw_path) do
+    case get_folder_by_path(domain, raw_path) do
+      %Folder{page_enabled: true} = folder ->
+        {:ok, DownloadPage.build_page_data(folder)}
+
+      _ ->
+        {:error, :not_found}
+    end
+  end
+
+  def resolve_public_folder_latest(%Domain{} = domain, raw_folder_path, opts \\ []) do
+    inline? = Keyword.get(opts, :inline, false)
+    req_meta = Keyword.get(opts, :request_meta, %{})
+    match = Keyword.get(opts, :match)
+
+    with {:ok, page_data} <- resolve_public_folder_page(domain, raw_folder_path),
+         {:ok, file} <- DownloadPage.resolve_latest_file(page_data, match: match) do
+      now_sec = DateTime.truncate(DateTime.utc_now(), :second)
+      record_download(file, nil, "folder_page_latest", req_meta, now_sec)
+
+      url =
+        Storage.presign_get(file.s3_key,
+          expires_in: 300,
+          download_filename: file.filename,
+          content_type: file.content_type,
+          inline: inline?
+        )
+
+      {:ok, url, file}
+    end
+  end
+
+  def create_folder_share_link(%Folder{} = folder, attrs \\ %{}) do
+    token = Base.url_encode64(:crypto.strong_rand_bytes(24), padding: false)
+
+    expires_at =
+      case Map.get(attrs, :expires_at) || Map.get(attrs, "expires_at") do
+        %DateTime{} = dt ->
+          dt
+
+        _ ->
+          case PathUtil.parse_ttl(Map.get(attrs, :expires_in) || Map.get(attrs, "expires_in")) do
+            {:ok, nil} -> nil
+            {:ok, secs} -> compute_expires_at(secs)
+            _ -> nil
+          end
+      end
+
+    link_attrs = %{
+      folder_id: folder.id,
+      created_by_id: Map.get(attrs, :created_by_id),
+      token: token,
+      label: Map.get(attrs, :label) || Map.get(attrs, "label"),
+      password: Map.get(attrs, :password) || Map.get(attrs, "password"),
+      password_hash: Map.get(attrs, :password_hash) || Map.get(attrs, "password_hash"),
+      expires_at: expires_at,
+      max_downloads: parse_int(Map.get(attrs, :max_downloads) || Map.get(attrs, "max_downloads"))
+    }
+
+    res = %FolderShareLink{} |> FolderShareLink.changeset(link_attrs) |> Repo.insert()
+
+    with {:ok, link} <- res do
+      broadcast(:folder_share_link_created, %{id: link.id, folder_id: folder.id})
+    end
+
+    res
+  end
+
+  def get_folder_share_link(id), do: Repo.get(FolderShareLink, id)
+
+  def get_folder_share_link_by_token(token) when is_binary(token) do
+    FolderShareLink
+    |> preload(folder: [:domain, :parent])
+    |> Repo.get_by(token: token)
+  end
+
+  def revoke_folder_share_link(%FolderShareLink{} = link) do
+    res =
+      link
+      |> Ecto.Changeset.change(revoked_at: DateTime.truncate(DateTime.utc_now(), :second))
+      |> Repo.update()
+
+    with {:ok, updated} <- res do
+      broadcast(:folder_share_link_revoked, %{id: updated.id, folder_id: updated.folder_id})
+    end
+
+    res
+  end
+
+  def verify_folder_share_link(token, opts \\ []) when is_binary(token) do
+    now = DateTime.utc_now()
+    password = Keyword.get(opts, :password)
+    unlocked_fp = Keyword.get(opts, :unlocked_fingerprint)
+    domain = Keyword.get(opts, :domain)
+
+    case get_folder_share_link_by_token(token) do
+      nil ->
+        {:error, :not_found}
+
+      %FolderShareLink{revoked_at: revoked} when not is_nil(revoked) ->
+        {:error, :revoked}
+
+      %FolderShareLink{folder: nil} ->
+        {:error, :not_found}
+
+      %FolderShareLink{folder: %Folder{domain_id: folder_domain_id}}
+      when not is_nil(domain) and folder_domain_id != domain.id ->
+        {:error, :not_found}
+
+      %FolderShareLink{expires_at: exp} = link when not is_nil(exp) ->
+        if DateTime.compare(exp, now) != :gt do
+          {:error, :expired}
+        else
+          check_folder_link_quota_and_password(link, password, unlocked_fp)
+        end
+
+      %FolderShareLink{} = link ->
+        check_folder_link_quota_and_password(link, password, unlocked_fp)
+    end
+  end
+
+  defp check_folder_link_quota_and_password(%FolderShareLink{} = link, password, unlocked_fp) do
+    unlocked_by_session? =
+      is_binary(link.password_hash) and
+        is_binary(unlocked_fp) and
+        Plug.Crypto.secure_compare(unlocked_fp, FolderShareLink.session_fingerprint(link))
+
+    cond do
+      link.max_downloads != nil and link.download_count >= link.max_downloads ->
+        {:error, :limit_reached}
+
+      link.password_hash != nil and unlocked_by_session? ->
+        {:ok, link}
+
+      link.password_hash != nil and is_nil(password) ->
+        {:error, :password_required, link}
+
+      link.password_hash != nil and not FolderShareLink.valid_password?(link, password) ->
+        {:error, :invalid_password, link}
+
+      true ->
+        {:ok, link}
+    end
+  end
+
+  def resolve_folder_share_page(token, opts \\ []) when is_binary(token) do
+    with {:ok, link} <- verify_folder_share_link(token, opts) do
+      {:ok, link, DownloadPage.build_page_data(link.folder)}
+    end
+  end
+
+  def resolve_folder_share_file_download(token, file_id, opts \\ [])
+      when is_binary(token) and is_binary(file_id) do
+    inline? = Keyword.get(opts, :inline, false)
+    req_meta = Keyword.get(opts, :request_meta, %{})
+    now = DateTime.utc_now()
+
+    with {:ok, link} <- verify_folder_share_link(token, opts),
+         %StoredFile{} = file <- load_contained_folder_file(link.folder, file_id, now) do
+      increment_and_presign_folder_share(link, file, inline?, req_meta, now)
+    else
+      {:error, _} = err -> err
+      {:error, _, _} = err -> err
+      nil -> {:error, :not_found}
+    end
+  end
+
+  def resolve_folder_share_latest_download(token, opts \\ []) when is_binary(token) do
+    inline? = Keyword.get(opts, :inline, false)
+    req_meta = Keyword.get(opts, :request_meta, %{})
+    match = Keyword.get(opts, :match)
+    now = DateTime.utc_now()
+
+    with {:ok, link} <- verify_folder_share_link(token, opts),
+         page_data = DownloadPage.build_page_data(link.folder),
+         {:ok, file} <- DownloadPage.resolve_latest_file(page_data, match: match) do
+      increment_and_presign_folder_share(link, file, inline?, req_meta, now)
+    end
+  end
+
+  defp load_contained_folder_file(%Folder{} = folder, file_id, now) do
+    case Ecto.UUID.cast(file_id) do
+      {:ok, uuid} ->
+        case Repo.get(StoredFile, uuid) |> Repo.preload(:folder) do
+          %StoredFile{
+            domain_id: dom_id,
+            folder: %Folder{} = file_folder,
+            expires_at: exp,
+            upload_status: status
+          } = file
+          when dom_id == folder.domain_id ->
+            in_scope? = file_folder.id == folder.id or file_folder.parent_id == folder.id
+            active_exp? = is_nil(exp) or DateTime.compare(exp, now) == :gt
+
+            cond do
+              not in_scope? -> nil
+              not active_exp? -> {:error, :expired}
+              status == "verifying" -> {:error, :verifying}
+              status != "ready" -> nil
+              true -> file
+            end
+
+          _ ->
+            nil
+        end
+
+      :error ->
+        nil
+    end
+  end
+
+  defp increment_and_presign_folder_share(link, file, inline?, req_meta, now) do
+    now_sec = DateTime.truncate(now, :second)
+
+    {updated_count, _} =
+      from(l in FolderShareLink,
+        where:
+          l.id == ^link.id and is_nil(l.revoked_at) and
+            (is_nil(l.max_downloads) or l.download_count < l.max_downloads)
+      )
+      |> Repo.update_all(inc: [download_count: 1], set: [last_used_at: now_sec])
+
+    if updated_count == 1 do
+      record_download(file, nil, "folder_share_link", req_meta, now_sec, link.id)
+
+      url =
+        Storage.presign_get(file.s3_key,
+          expires_in: 300,
+          download_filename: file.filename,
+          content_type: file.content_type,
+          inline: inline?
+        )
+
+      {:ok, url, file}
+    else
+      {:error, :limit_reached}
+    end
+  end
+
   def admin_download_url(%StoredFile{} = file, opts \\ []) do
     inline? = Keyword.get(opts, :inline, false)
 
@@ -808,7 +1199,14 @@ defmodule Clud.Files do
     )
   end
 
-  defp record_download(%StoredFile{} = file, share_link_id, access_type, req_meta, now_sec) do
+  defp record_download(
+         %StoredFile{} = file,
+         share_link_id,
+         access_type,
+         req_meta,
+         now_sec,
+         folder_share_link_id \\ nil
+       ) do
     from(f in StoredFile, where: f.id == ^file.id)
     |> Repo.update_all(
       inc: [download_count: 1, bytes_served: file.size_bytes],
@@ -818,6 +1216,7 @@ defmodule Clud.Files do
     %DownloadEvent{
       stored_file_id: file.id,
       share_link_id: share_link_id,
+      folder_share_link_id: folder_share_link_id,
       domain_id: file.domain_id,
       bytes_sent: file.size_bytes,
       access_type: access_type,

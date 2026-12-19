@@ -129,4 +129,72 @@ defmodule CludWeb.ApiUploadTest do
 
     Storage.delete_object("files-example-com/#{file_json["id"]}/test.txt")
   end
+
+  test "folder download page update and folder share link API endpoints respect token scope", %{
+    user: user,
+    domain: domain,
+    secret: secret
+  } do
+    content = "pellicle-api-payload"
+    sha = :crypto.hash(:sha256, content) |> Base.encode16(case: :lower)
+
+    upload_conn =
+      build_conn()
+      |> put_req_header("authorization", "Bearer #{secret}")
+      |> put_req_header("x-content-sha256", sha)
+      |> put_req_header("content-type", "application/octet-stream")
+      |> put("/api/v1/files/pellicle/Pellicle-2.0.dmg", content)
+
+    file_json = json_response(upload_conn, 201)["file"]
+
+    # Update folder download page via PATCH /api/v1/folders/*path
+    patch_conn =
+      build_conn()
+      |> put_req_header("authorization", "Bearer #{secret}")
+      |> patch("/api/v1/folders/pellicle", %{
+        "page_enabled" => true,
+        "page_title" => "Pellicle",
+        "page_description" => "Via API"
+      })
+
+    folder_json = json_response(patch_conn, 200)["folder"]
+    assert folder_json["page_enabled"] == true
+    assert folder_json["page_title"] == "Pellicle"
+    assert String.ends_with?(folder_json["page_url"], "/pellicle")
+    assert String.ends_with?(folder_json["latest_url"], "/pellicle/latest")
+
+    # Folder-scoped token for `llm` cannot mutate `pellicle`
+    {:ok, _tok, scoped_secret} =
+      Accounts.create_api_token(user, %{
+        name: "LLM Only",
+        domain_id: domain.id,
+        folder_prefix: "llm"
+      })
+
+    forbidden_patch =
+      build_conn()
+      |> put_req_header("authorization", "Bearer #{scoped_secret}")
+      |> patch("/api/v1/folders/pellicle", %{"page_enabled" => false})
+
+    assert json_response(forbidden_patch, 403)["error"] == "forbidden"
+
+    # Create and revoke folder share link via API
+    link_conn =
+      build_conn()
+      |> put_req_header("authorization", "Bearer #{secret}")
+      |> post("/api/v1/folders/#{folder_json["id"]}/links", %{"label" => "API link"})
+
+    link_json = json_response(link_conn, 201)["link"]
+    assert String.contains?(link_json["url"], "/s/")
+    assert String.ends_with?(link_json["latest_url"], "/latest")
+
+    rev_conn =
+      build_conn()
+      |> put_req_header("authorization", "Bearer #{secret}")
+      |> delete("/api/v1/folder-links/#{link_json["id"]}")
+
+    assert json_response(rev_conn, 200)["status"] == "revoked"
+
+    Storage.delete_object("files-example-com/#{file_json["id"]}/Pellicle-2.0.dmg")
+  end
 end

@@ -14,6 +14,7 @@ defmodule Clud.Files.DownloadEvent do
 
     belongs_to :stored_file, Clud.Files.StoredFile
     belongs_to :share_link, Clud.Files.ShareLink
+    belongs_to :folder_share_link, Clud.Files.FolderShareLink
     belongs_to :domain, Clud.Domains.Domain
 
     timestamps(type: :utc_datetime, updated_at: false)

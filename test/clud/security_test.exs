@@ -285,4 +285,159 @@ defmodule Clud.SecurityTest do
         else: Application.delete_env(:clud, :max_pending_uploads)
     end
   end
+
+  test "folder share link (/s/:token) enforces domain isolation, password unlock + rate limit, strict containment, max_downloads, and XSS escaping",
+       %{domain_a: domain_a, domain_b: domain_b} do
+    data_inside = "inside-folder-payload"
+    sha_inside = :crypto.hash(:sha256, data_inside) |> Base.encode16(case: :lower)
+
+    {:ok, init1} =
+      Files.init_upload(domain_a, %{
+        path: "pellicle/Pellicle-1.0.dmg",
+        size_bytes: byte_size(data_inside),
+        sha256: sha_inside
+      })
+
+    {:ok, %{status: 200}} = Req.put(init1.put_url, body: data_inside, decode_body: false)
+    {:ok, %{file: file_inside}} = Files.complete_upload(init1.upload_id)
+
+    data_outside = "outside-folder-secret"
+    sha_outside = :crypto.hash(:sha256, data_outside) |> Base.encode16(case: :lower)
+
+    {:ok, init2} =
+      Files.init_upload(domain_a, %{
+        path: "other-project/secret.txt",
+        size_bytes: byte_size(data_outside),
+        sha256: sha_outside
+      })
+
+    {:ok, %{status: 200}} = Req.put(init2.put_url, body: data_outside, decode_body: false)
+    {:ok, %{file: file_outside}} = Files.complete_upload(init2.upload_id)
+
+    data_deep = "too-deep-secret"
+    sha_deep = :crypto.hash(:sha256, data_deep) |> Base.encode16(case: :lower)
+
+    {:ok, init3} =
+      Files.init_upload(domain_a, %{
+        path: "pellicle/1.0/nested/secret.txt",
+        size_bytes: byte_size(data_deep),
+        sha256: sha_deep
+      })
+
+    {:ok, %{status: 200}} = Req.put(init3.put_url, body: data_deep, decode_body: false)
+    {:ok, %{file: file_deep}} = Files.complete_upload(init3.upload_id)
+
+    folder = Files.get_folder_by_path(domain_a, "pellicle")
+
+    {:ok, _folder} =
+      Files.update_folder_page(folder, %{
+        page_description: "Notes <script>alert(1)</script>"
+      })
+
+    {:ok, link} =
+      Files.create_folder_share_link(folder, %{
+        password: "secret-folder-pw",
+        max_downloads: 1
+      })
+
+    # Cross-domain access returns 404
+    cross_conn =
+      build_conn()
+      |> Map.put(:host, domain_b.host)
+      |> get("/s/#{link.token}")
+
+    assert html_response(cross_conn, 404) =~ "Page Not Found"
+
+    # GET with ?password= does NOT unlock and sets security headers
+    get_conn =
+      build_conn()
+      |> Map.put(:host, domain_a.host)
+      |> get("/s/#{link.token}?password=secret-folder-pw")
+
+    assert html_response(get_conn, 200) =~ "Protected Download Page"
+    assert get_resp_header(get_conn, "referrer-policy") == ["no-referrer"]
+    assert get_resp_header(get_conn, "cache-control") == ["no-store"]
+
+    # Unauthenticated direct file download redirects back to /s/:token
+    locked_dl =
+      build_conn()
+      |> Map.put(:host, domain_a.host)
+      |> get("/s/#{link.token}/file/#{file_inside.id}")
+
+    assert redirected_to(locked_dl, 302) == "/s/#{link.token}"
+
+    # Unlock via POST into session
+    unlock_conn =
+      build_conn()
+      |> Map.put(:host, domain_a.host)
+      |> post("/s/#{link.token}", %{"password" => "secret-folder-pw"})
+
+    assert redirected_to(unlock_conn, 302) == "/s/#{link.token}"
+
+    # Viewing unlocked page escapes HTML in description and does NOT consume max_downloads
+    authed_conn = recycle(unlock_conn) |> Map.put(:host, domain_a.host)
+    page_conn = get(authed_conn, "/s/#{link.token}")
+    page_html = html_response(page_conn, 200)
+    assert page_html =~ "Pellicle-1.0.dmg"
+    assert page_html =~ "&lt;script&gt;alert(1)&lt;/script&gt;"
+    refute page_html =~ "<script>alert(1)</script>"
+
+    # Strict containment: outside file and 2-level-deep file return 404
+    assert response(
+             authed_conn
+             |> recycle()
+             |> Map.put(:host, domain_a.host)
+             |> get("/s/#{link.token}/file/#{file_outside.id}"),
+             404
+           )
+
+    assert response(
+             authed_conn
+             |> recycle()
+             |> Map.put(:host, domain_a.host)
+             |> get("/s/#{link.token}/file/#{file_deep.id}"),
+             404
+           )
+
+    # First real download succeeds and consumes the single max_downloads slot
+    dl1 =
+      authed_conn
+      |> recycle()
+      |> Map.put(:host, domain_a.host)
+      |> get("/s/#{link.token}/file/#{file_inside.id}")
+
+    assert redirected_to(dl1, 302)
+
+    # Second download / page load hits max_downloads limit (410 Gone)
+    dl2 =
+      authed_conn
+      |> recycle()
+      |> Map.put(:host, domain_a.host)
+      |> get("/s/#{link.token}/latest")
+
+    assert html_response(dl2, 410) =~ "Download Limit Reached"
+
+    # Rate limit test on a fresh link
+    {:ok, rl_link} = Files.create_folder_share_link(folder, %{password: "pw-123"})
+
+    for _ <- 1..10 do
+      bad =
+        build_conn()
+        |> Map.put(:host, domain_a.host)
+        |> post("/s/#{rl_link.token}", %{"password" => "wrong"})
+
+      assert response(bad, 401)
+    end
+
+    throttled =
+      build_conn()
+      |> Map.put(:host, domain_a.host)
+      |> post("/s/#{rl_link.token}", %{"password" => "pw-123"})
+
+    assert response(throttled, 429)
+
+    Storage.delete_object(file_inside.s3_key)
+    Storage.delete_object(file_outside.s3_key)
+    Storage.delete_object(file_deep.s3_key)
+  end
 end

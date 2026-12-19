@@ -3,6 +3,7 @@ defmodule CludWeb.FilesLive do
 
   import CludWeb.FormatHelpers
   alias Clud.{Domains, Files, Storage}
+  alias Clud.Files.Folder
 
   @impl true
   def mount(_params, _session, socket) do
@@ -19,10 +20,14 @@ defmodule CludWeb.FilesLive do
      |> assign(:domains, domains)
      |> assign(:selected_file, nil)
      |> assign(:editing_expiry_file, nil)
+     |> assign(:current_folder, nil)
+     |> assign(:editing_page_folder, nil)
      |> assign(:new_folder_name, "")
      |> assign(:folder_status, nil)
      |> assign(:link_status, nil)
      |> assign(:expiry_status, nil)
+     |> assign(:page_status, nil)
+     |> assign(:folder_link_status, nil)
      |> assign(:storage_configured, Storage.configured?())}
   end
 
@@ -104,9 +109,174 @@ defmodule CludWeb.FilesLive do
       {:ok, _} = Files.delete_folder(socket.assigns.current_domain, folder)
     end
 
+    socket =
+      if socket.assigns.editing_page_folder && socket.assigns.editing_page_folder.id == folder_id do
+        assign(socket, :editing_page_folder, nil)
+      else
+        socket
+      end
+
     {:noreply,
      socket
      |> assign(:folder_status, {:ok, "Folder deleted."})
+     |> load_contents()}
+  end
+
+  def handle_event("open_folder_page", %{"id" => folder_id}, socket) do
+    folder = Files.get_folder!(folder_id)
+
+    {:noreply,
+     socket
+     |> assign(:editing_page_folder, folder)
+     |> assign(:page_status, nil)
+     |> assign(:folder_link_status, nil)}
+  end
+
+  def handle_event("close_folder_page", _params, socket) do
+    {:noreply,
+     socket
+     |> assign(:editing_page_folder, nil)
+     |> assign(:page_status, nil)
+     |> assign(:folder_link_status, nil)}
+  end
+
+  def handle_event("save_folder_page", params, socket) do
+    folder = Files.get_folder!(params["folder_id"])
+    page_enabled = params["page_enabled"] in ["true", "on", "1"]
+
+    case Files.update_folder_page(folder, %{
+           page_enabled: page_enabled,
+           page_title: params["page_title"],
+           page_description: params["page_description"]
+         }) do
+      {:ok, updated} ->
+        {:noreply,
+         socket
+         |> assign(:editing_page_folder, updated)
+         |> assign(:page_status, {:ok, "Download page settings saved."})
+         |> load_contents()}
+
+      {:error, %Ecto.Changeset{} = cs} ->
+        msg =
+          Ecto.Changeset.traverse_errors(cs, fn {m, _} -> m end)
+          |> Enum.map_join("; ", fn {k, errs} -> "#{k}: #{Enum.join(errs, ", ")}" end)
+
+        {:noreply, assign(socket, :page_status, {:error, msg})}
+
+      {:error, _} ->
+        {:noreply, assign(socket, :page_status, {:error, "Could not update download page."})}
+    end
+  end
+
+  def handle_event("clear_folder_pin", %{"id" => folder_id}, socket) do
+    folder = Files.get_folder!(folder_id)
+
+    case Files.clear_folder_pin(folder) do
+      {:ok, updated} ->
+        {:noreply,
+         socket
+         |> assign(:editing_page_folder, updated)
+         |> assign(:page_status, {:ok, "Reset to automatic latest."})
+         |> load_contents()}
+
+      {:error, _} ->
+        {:noreply, assign(socket, :page_status, {:error, "Could not clear pin."})}
+    end
+  end
+
+  def handle_event("toggle_pin_file", %{"id" => file_id}, socket) do
+    case socket.assigns.current_folder do
+      nil ->
+        {:noreply, socket}
+
+      folder ->
+        res =
+          if folder.pinned_file_id == file_id do
+            Files.clear_folder_pin(folder)
+          else
+            Files.pin_folder_file(folder, file_id)
+          end
+
+        case res do
+          {:ok, _updated} ->
+            {:noreply,
+             socket
+             |> assign(:folder_status, {:ok, "Updated latest pin."})
+             |> load_contents()}
+
+          {:error, _} ->
+            {:noreply, assign(socket, :folder_status, {:error, "Could not update pin."})}
+        end
+    end
+  end
+
+  def handle_event("toggle_pin_subfolder", %{"id" => subfolder_id}, socket) do
+    case socket.assigns.current_folder do
+      nil ->
+        {:noreply, socket}
+
+      folder ->
+        res =
+          if folder.pinned_subfolder_id == subfolder_id do
+            Files.clear_folder_pin(folder)
+          else
+            Files.pin_folder_subfolder(folder, subfolder_id)
+          end
+
+        case res do
+          {:ok, _updated} ->
+            {:noreply,
+             socket
+             |> assign(:folder_status, {:ok, "Updated latest release pin."})
+             |> load_contents()}
+
+          {:error, _} ->
+            {:noreply, assign(socket, :folder_status, {:error, "Could not update pin."})}
+        end
+    end
+  end
+
+  def handle_event("create_folder_share_link", params, socket) do
+    folder = Files.get_folder!(params["folder_id"])
+
+    case Files.create_folder_share_link(folder, %{
+           created_by_id: socket.assigns.current_user.id,
+           label: params["label"],
+           expires_in: params["expires_in"],
+           max_downloads: params["max_downloads"],
+           password: params["password"]
+         }) do
+      {:ok, _link} ->
+        updated = Files.get_folder!(folder.id)
+
+        {:noreply,
+         socket
+         |> assign(:editing_page_folder, updated)
+         |> assign(:folder_link_status, {:ok, "Folder link created."})
+         |> load_contents()}
+
+      {:error, _} ->
+        {:noreply,
+         assign(socket, :folder_link_status, {:error, "Could not create folder share link."})}
+    end
+  end
+
+  def handle_event("revoke_folder_share_link", %{"id" => link_id}, socket) do
+    link = Files.get_folder_share_link(link_id)
+
+    if link do
+      {:ok, _} = Files.revoke_folder_share_link(link)
+    end
+
+    updated =
+      if socket.assigns.editing_page_folder,
+        do: Files.get_folder!(socket.assigns.editing_page_folder.id),
+        else: nil
+
+    {:noreply,
+     socket
+     |> assign(:editing_page_folder, updated)
+     |> assign(:folder_link_status, {:ok, "Link revoked."})
      |> load_contents()}
   end
 
@@ -219,19 +389,29 @@ defmodule CludWeb.FilesLive do
   end
 
   defp load_contents(socket) do
+    editing_folder =
+      if socket.assigns[:editing_page_folder] do
+        Files.get_folder(socket.assigns.editing_page_folder.id)
+      end
+
     case socket.assigns[:current_domain] do
       nil ->
-        assign(socket, folders: [], files: [])
+        assign(socket, current_folder: nil, folders: [], files: [], editing_page_folder: nil)
 
       domain ->
         case Files.list_folder_contents(domain, socket.assigns[:folder_path]) do
-          {:ok, %{folders: folders, files: files}} ->
-            assign(socket, folders: folders, files: files)
+          {:ok, %{folder: current_folder, folders: folders, files: files}} ->
+            assign(socket,
+              current_folder: current_folder,
+              folders: folders,
+              files: files,
+              editing_page_folder: editing_folder
+            )
 
           {:error, :folder_not_found} ->
             socket
             |> assign(:folder_status, {:error, "Folder not found."})
-            |> assign(folders: [], files: [])
+            |> assign(current_folder: nil, folders: [], files: [], editing_page_folder: nil)
         end
     end
   end
@@ -308,6 +488,87 @@ defmodule CludWeb.FilesLive do
               {crumb.name}/
             </.link>
           </span>
+        </div>
+
+        <%!-- Current Folder Download Page Bar --%>
+        <div
+          :if={@current_folder && @current_domain}
+          id="current-folder-page-bar"
+          class="rounded-xl border border-slate-800 bg-slate-900/70 px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+        >
+          <div class="flex flex-wrap items-center gap-2.5 text-xs">
+            <span class={[
+              "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-medium",
+              if(@current_folder.page_enabled,
+                do: "bg-emerald-500/15 border border-emerald-500/30 text-emerald-300",
+                else: "bg-slate-800 border border-slate-700 text-slate-400"
+              )
+            ]}>
+              <.icon name="hero-globe-alt" class="w-3.5 h-3.5" />
+              {if @current_folder.page_enabled, do: "Public Page Live", else: "Public Page Off"}
+            </span>
+
+            <span class="text-slate-400">
+              {Enum.count(@current_folder.folder_share_links, &is_nil(&1.revoked_at))} private share {if Enum.count(
+                                                                                                           @current_folder.folder_share_links,
+                                                                                                           &is_nil(
+                                                                                                             &1.revoked_at
+                                                                                                           )
+                                                                                                         ) ==
+                                                                                                           1,
+                                                                                                         do:
+                                                                                                           "link",
+                                                                                                         else:
+                                                                                                           "links"}
+            </span>
+
+            <span
+              :if={@current_folder.pinned_file_id || @current_folder.pinned_subfolder_id}
+              class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px]"
+            >
+              Pinned Latest Override Active
+            </span>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <a
+              :if={@current_folder.page_enabled}
+              href={"/#{@current_folder.path}"}
+              target="_blank"
+              class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 font-medium transition"
+            >
+              Open Page ↗
+            </a>
+            <button
+              :if={@current_folder.page_enabled}
+              id="copy-current-page-url"
+              type="button"
+              phx-hook="CopyToClipboard"
+              data-copy-text={folder_page_url(@current_domain.host, @current_folder.path)}
+              class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 cursor-pointer"
+            >
+              Copy Page URL
+            </button>
+            <button
+              :if={@current_folder.page_enabled}
+              id="copy-current-latest-url"
+              type="button"
+              phx-hook="CopyToClipboard"
+              data-copy-text={folder_latest_url(@current_domain.host, @current_folder.path)}
+              class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 cursor-pointer"
+            >
+              Copy /latest
+            </button>
+            <button
+              id="open-current-folder-page"
+              type="button"
+              phx-click="open_folder_page"
+              phx-value-id={@current_folder.id}
+              class="px-3 py-1.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold cursor-pointer transition"
+            >
+              Download Page & Links
+            </button>
+          </div>
         </div>
 
         <%!-- Upload Dropzone --%>
@@ -392,13 +653,21 @@ defmodule CludWeb.FilesLive do
               <tbody class="divide-y divide-slate-800/80">
                 <tr :for={folder <- @folders} class="hover:bg-slate-800/30">
                   <td class="px-4 py-2.5">
-                    <.link
-                      navigate={"/admin/files/#{@current_domain.id}/#{folder.path}"}
-                      class="flex items-center gap-2 font-mono text-amber-300 hover:underline"
-                    >
-                      <.icon name="hero-folder" class="w-4 h-4 text-amber-400 shrink-0" />
-                      {folder.name}/
-                    </.link>
+                    <div class="flex items-center gap-2">
+                      <.link
+                        navigate={"/admin/files/#{@current_domain.id}/#{folder.path}"}
+                        class="flex items-center gap-2 font-mono text-amber-300 hover:underline"
+                      >
+                        <.icon name="hero-folder" class="w-4 h-4 text-amber-400 shrink-0" />
+                        {folder.name}/
+                      </.link>
+                      <span
+                        :if={folder.page_enabled}
+                        class="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-[10px] font-medium text-sky-300"
+                      >
+                        Page
+                      </span>
+                    </div>
                   </td>
                   <td class="px-4 py-2.5 text-right text-slate-500">—</td>
                   <td class="px-4 py-2.5 text-slate-500">—</td>
@@ -419,7 +688,35 @@ defmodule CludWeb.FilesLive do
                   </td>
                   <td class="px-4 py-2.5 text-slate-500">—</td>
                   <td class="px-4 py-2.5 text-right text-slate-500">—</td>
-                  <td class="px-4 py-2.5 text-right">
+                  <td class="px-4 py-2.5 text-right whitespace-nowrap space-x-2">
+                    <button
+                      :if={@current_folder}
+                      id={"pin-subfolder-#{folder.id}"}
+                      phx-click="toggle_pin_subfolder"
+                      phx-value-id={folder.id}
+                      class={[
+                        "cursor-pointer",
+                        if(@current_folder.pinned_subfolder_id == folder.id,
+                          do: "text-amber-300 font-semibold",
+                          else: "text-slate-400 hover:text-amber-300"
+                        )
+                      ]}
+                    >
+                      {if @current_folder.pinned_subfolder_id == folder.id,
+                        do: "Pinned",
+                        else: "Pin"}
+                    </button>
+                    <button
+                      id={"open-folder-page-#{folder.id}"}
+                      phx-click="open_folder_page"
+                      phx-value-id={folder.id}
+                      class="text-sky-400 hover:text-sky-300 cursor-pointer"
+                    >
+                      Page & Links{if Enum.count(folder.folder_share_links, &is_nil(&1.revoked_at)) >
+                                        0,
+                                      do:
+                                        " (#{Enum.count(folder.folder_share_links, &is_nil(&1.revoked_at))})"}
+                    </button>
                     <button
                       phx-click="delete_folder"
                       phx-value-id={folder.id}
@@ -485,6 +782,21 @@ defmodule CludWeb.FilesLive do
                     {file.download_count}
                   </td>
                   <td class="px-4 py-2.5 text-right whitespace-nowrap space-x-2">
+                    <button
+                      :if={@current_folder}
+                      id={"pin-file-#{file.id}"}
+                      phx-click="toggle_pin_file"
+                      phx-value-id={file.id}
+                      class={[
+                        "cursor-pointer",
+                        if(@current_folder.pinned_file_id == file.id,
+                          do: "text-amber-300 font-semibold",
+                          else: "text-slate-400 hover:text-amber-300"
+                        )
+                      ]}
+                    >
+                      {if @current_folder.pinned_file_id == file.id, do: "Pinned", else: "Pin"}
+                    </button>
                     <button
                       phx-click="open_links"
                       phx-value-id={file.id}
@@ -676,6 +988,266 @@ defmodule CludWeb.FilesLive do
               <Layouts.inline_status status={@expiry_status} />
             </div>
           </form>
+        </div>
+      </div>
+
+      <%!-- Folder Download Page & Sharing Modal --%>
+      <div
+        :if={@editing_page_folder}
+        id="folder-page-modal"
+        class="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+      >
+        <div class="w-full max-w-2xl bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl overflow-hidden">
+          <div class="px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+            <div>
+              <h3 class="text-sm font-semibold text-white">Download Page & Sharing</h3>
+              <p class="text-xs font-mono text-slate-400">
+                {@editing_page_folder.domain.host}/{@editing_page_folder.path}
+              </p>
+            </div>
+            <button
+              phx-click="close_folder_page"
+              class="text-slate-400 hover:text-white text-sm cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
+
+          <div class="p-5 space-y-6 max-h-[82vh] overflow-y-auto">
+            <%!-- Section 1: Public Vanity Page Settings --%>
+            <form
+              id="folder-page-form"
+              phx-submit="save_folder_page"
+              class="space-y-3 bg-slate-950/60 p-4 rounded-xl border border-slate-800"
+            >
+              <input type="hidden" name="folder_id" value={@editing_page_folder.id} />
+
+              <div class="flex items-start justify-between gap-3">
+                <label class="flex items-center gap-2 text-xs font-medium text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    name="page_enabled"
+                    value="true"
+                    checked={@editing_page_folder.page_enabled}
+                    disabled={Folder.reserved_top_segment?(@editing_page_folder.path)}
+                    class="rounded border-slate-700 bg-slate-900 text-sky-500 disabled:opacity-40"
+                  />
+                  <span>Enable public download page</span>
+                </label>
+
+                <button
+                  :if={
+                    @editing_page_folder.pinned_file_id ||
+                      @editing_page_folder.pinned_subfolder_id
+                  }
+                  type="button"
+                  phx-click="clear_folder_pin"
+                  phx-value-id={@editing_page_folder.id}
+                  class="px-2.5 py-1 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 text-[11px] font-medium cursor-pointer"
+                >
+                  Reset Pin to Auto-Latest
+                </button>
+              </div>
+
+              <p
+                :if={Folder.reserved_top_segment?(@editing_page_folder.path)}
+                class="text-[11px] text-amber-300"
+              >
+                This path starts with a reserved route prefix. Use a Folder Share Link below instead.
+              </p>
+
+              <div
+                :if={@editing_page_folder.page_enabled}
+                class="rounded-lg bg-slate-900/80 border border-slate-800 p-2.5 space-y-1.5 text-xs"
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-mono text-sky-300 truncate">
+                    {folder_page_url(
+                      @editing_page_folder.domain.host,
+                      @editing_page_folder.path
+                    )}
+                  </span>
+                  <button
+                    id="modal-copy-page-url"
+                    type="button"
+                    phx-hook="CopyToClipboard"
+                    data-copy-text={
+                      folder_page_url(
+                        @editing_page_folder.domain.host,
+                        @editing_page_folder.path
+                      )
+                    }
+                    class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] shrink-0 cursor-pointer"
+                  >
+                    Copy Page
+                  </button>
+                </div>
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-mono text-emerald-300 truncate">
+                    {folder_latest_url(
+                      @editing_page_folder.domain.host,
+                      @editing_page_folder.path
+                    )}
+                  </span>
+                  <button
+                    id="modal-copy-latest-url"
+                    type="button"
+                    phx-hook="CopyToClipboard"
+                    data-copy-text={
+                      folder_latest_url(
+                        @editing_page_folder.domain.host,
+                        @editing_page_folder.path
+                      )
+                    }
+                    class="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] shrink-0 cursor-pointer"
+                  >
+                    Copy /latest
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label class="block text-[11px] font-medium text-slate-400 mb-1">
+                  Display Title (defaults to folder name)
+                </label>
+                <input
+                  type="text"
+                  name="page_title"
+                  value={@editing_page_folder.page_title}
+                  placeholder={@editing_page_folder.name}
+                  maxlength="120"
+                  class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-white"
+                />
+              </div>
+
+              <div>
+                <label class="block text-[11px] font-medium text-slate-400 mb-1">
+                  Description / Notes (optional)
+                </label>
+                <textarea
+                  name="page_description"
+                  rows="3"
+                  maxlength="4000"
+                  placeholder="Short project description or release notes..."
+                  class="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-white"
+                >{@editing_page_folder.page_description}</textarea>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-3">
+                <button
+                  type="submit"
+                  class="rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold py-1.5 px-4 text-xs cursor-pointer"
+                >
+                  Save Page Settings
+                </button>
+                <Layouts.inline_status status={@page_status} />
+              </div>
+            </form>
+
+            <%!-- Section 2: Folder Share Links (/s/<token>) --%>
+            <div class="space-y-3">
+              <h4 class="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                Private / Unlisted Folder Share Links
+              </h4>
+
+              <form
+                id="folder-share-link-form"
+                phx-submit="create_folder_share_link"
+                class="grid grid-cols-1 sm:grid-cols-4 gap-2.5 bg-slate-950/60 p-3.5 rounded-xl border border-slate-800"
+              >
+                <input type="hidden" name="folder_id" value={@editing_page_folder.id} />
+                <input
+                  type="text"
+                  name="label"
+                  placeholder="Label (optional)"
+                  class="rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
+                />
+                <input
+                  type="text"
+                  name="expires_in"
+                  placeholder="TTL (e.g. 24h, 7d)"
+                  class="rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
+                />
+                <input
+                  type="number"
+                  name="max_downloads"
+                  min="1"
+                  placeholder="Max downloads"
+                  class="rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
+                />
+                <input
+                  type="password"
+                  name="password"
+                  placeholder="Password (opt)"
+                  class="rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
+                />
+                <div class="sm:col-span-4 flex flex-wrap items-center gap-3">
+                  <button
+                    type="submit"
+                    class="flex-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-semibold py-1.5 px-4 text-xs cursor-pointer"
+                  >
+                    Create Folder Share Link
+                  </button>
+                  <Layouts.inline_status status={@folder_link_status} />
+                </div>
+              </form>
+
+              <div class="space-y-2">
+                <div
+                  :for={link <- @editing_page_folder.folder_share_links}
+                  class={[
+                    "rounded-lg border p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs",
+                    if(link.revoked_at,
+                      do: "border-slate-800/50 bg-slate-950/40 opacity-50",
+                      else: "border-slate-800 bg-slate-950"
+                    )
+                  ]}
+                >
+                  <div class="min-w-0 space-y-1">
+                    <p class="font-mono text-sky-300 truncate">
+                      {folder_share_url(@editing_page_folder.domain.host, link.token)}
+                    </p>
+                    <p class="text-[11px] text-slate-400">
+                      <span :if={link.label} class="text-slate-200 mr-2">{link.label}</span>
+                      Downloads: {link.download_count}{if link.max_downloads,
+                        do: "/#{link.max_downloads}"} · Expires: {format_expiry(link.expires_at)}
+                      {if link.password_hash, do: "· 🔒 Password"}
+                      {if link.revoked_at, do: "· REVOKED"}
+                    </p>
+                  </div>
+                  <div :if={is_nil(link.revoked_at)} class="flex items-center gap-2 shrink-0">
+                    <button
+                      id={"copy-folder-link-#{link.id}"}
+                      type="button"
+                      phx-hook="CopyToClipboard"
+                      data-copy-text={folder_share_url(@editing_page_folder.domain.host, link.token)}
+                      class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                    >
+                      Copy Page
+                    </button>
+                    <button
+                      id={"copy-folder-link-latest-#{link.id}"}
+                      type="button"
+                      phx-hook="CopyToClipboard"
+                      data-copy-text={
+                        folder_share_latest_url(@editing_page_folder.domain.host, link.token)
+                      }
+                      class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                    >
+                      Copy /latest
+                    </button>
+                    <button
+                      phx-click="revoke_folder_share_link"
+                      phx-value-id={link.id}
+                      class="px-2.5 py-1 rounded bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 cursor-pointer"
+                    >
+                      Revoke
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </Layouts.app>

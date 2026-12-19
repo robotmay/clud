@@ -6,7 +6,7 @@ defmodule Clud.Stats do
   import Ecto.Query
 
   alias Clud.Domains.Domain
-  alias Clud.Files.{DownloadEvent, ShareLink, StoredFile}
+  alias Clud.Files.{DownloadEvent, Folder, FolderShareLink, ShareLink, StoredFile}
   alias Clud.Repo
 
   def dashboard_summary do
@@ -42,7 +42,7 @@ defmodule Clud.Stats do
           select: count(f.id)
       )
 
-    active_links_count =
+    active_file_links_count =
       Repo.one(
         from l in ShareLink,
           join: f in StoredFile,
@@ -55,6 +55,20 @@ defmodule Clud.Stats do
               (is_nil(f.expires_at) or f.expires_at > ^now),
           select: count(l.id)
       )
+
+    active_folder_links_count =
+      Repo.one(
+        from l in FolderShareLink,
+          join: fl in Folder,
+          on: l.folder_id == fl.id,
+          where:
+            is_nil(l.revoked_at) and
+              (is_nil(l.expires_at) or l.expires_at > ^now) and
+              (is_nil(l.max_downloads) or l.download_count < l.max_downloads),
+          select: count(l.id)
+      )
+
+    active_links_count = active_file_links_count + active_folder_links_count
 
     downloads_24h =
       Repo.one(

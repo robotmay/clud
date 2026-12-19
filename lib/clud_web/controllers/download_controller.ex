@@ -69,10 +69,47 @@ defmodule CludWeb.DownloadController do
           )
 
         {:error, _} ->
-          send_resp(conn, 404, "Not found")
+          resolve_folder_fallback(conn, domain, segments, raw_path, inline?)
       end
     else
       send_resp(conn, 404, "Not found")
+    end
+  end
+
+  defp resolve_folder_fallback(conn, domain, segments, raw_path, inline?) do
+    case Files.resolve_public_folder_page(domain, raw_path) do
+      {:ok, page_data} ->
+        CludWeb.FolderDownloadController.render_public_page(conn, page_data)
+
+      {:error, :not_found} ->
+        if length(segments) >= 2 and List.last(segments) == "latest" do
+          parent_path = segments |> Enum.slice(0..-2//1) |> Enum.join("/")
+          match = conn.params["match"]
+
+          case Files.resolve_public_folder_latest(domain, parent_path,
+                 match: match,
+                 inline: inline?,
+                 request_meta: request_meta(conn)
+               ) do
+            {:ok, presigned_url, _file} ->
+              redirect(conn, external: presigned_url)
+
+            {:error, :verifying} ->
+              conn
+              |> put_resp_header("retry-after", "5")
+              |> put_status(:service_unavailable)
+              |> render(:unavailable,
+                title: "Verification in Progress",
+                message:
+                  "This file is currently completing SHA-256 integrity verification. Please retry in a few seconds."
+              )
+
+            {:error, _} ->
+              send_resp(conn, 404, "Not found")
+          end
+        else
+          send_resp(conn, 404, "Not found")
+        end
     end
   end
 

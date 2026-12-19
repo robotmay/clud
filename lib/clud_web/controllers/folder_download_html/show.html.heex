@@ -1,0 +1,353 @@
+<div class="min-h-screen bg-slate-950 text-slate-100">
+  <div class="max-w-4xl mx-auto px-4 sm:px-6 py-10 sm:py-14 space-y-8">
+    <%!-- Header --%>
+    <header class="space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-2 text-xs font-mono text-slate-400">
+          <span class="w-6 h-6 rounded-md bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-400">
+            <.icon name="hero-cloud-arrow-down" class="w-3.5 h-3.5" />
+          </span>
+          <span>{@domain.host}/{@page.folder.path}</span>
+          <span
+            :if={@share_link}
+            class="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px]"
+          >
+            Shared Link
+          </span>
+        </div>
+
+        <button
+          :if={
+            @page.total_files > 0 && (is_nil(@share_link) || is_nil(@share_link.password_hash))
+          }
+          id="copy-latest-url-btn"
+          type="button"
+          data-copy-btn={latest_full_url(@base_url, @page, @share_link)}
+          class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-medium text-slate-200 transition cursor-pointer"
+        >
+          <.icon name="hero-link" class="w-3.5 h-3.5 text-sky-400" />
+          <span data-copy-label>Copy /latest link</span>
+        </button>
+      </div>
+
+      <div class="space-y-2">
+        <h1 class="text-2xl sm:text-3xl font-bold tracking-tight text-white">
+          {@page.title}
+        </h1>
+        <p
+          :if={@page.description}
+          class="text-sm text-slate-300 leading-relaxed whitespace-pre-line max-w-2xl"
+        >
+          {@page.description}
+        </p>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-4 text-xs text-slate-400">
+        <span class="inline-flex items-center gap-1.5">
+          <.icon name="hero-archive-box" class="w-4 h-4 text-slate-500" />
+          {@page.total_files} {if @page.total_files == 1, do: "file", else: "files"}
+        </span>
+        <span :if={@page.last_updated_at} class="inline-flex items-center gap-1.5">
+          <.icon name="hero-clock" class="w-4 h-4 text-slate-500" />
+          Updated {format_relative(@page.last_updated_at)}
+        </span>
+      </div>
+    </header>
+
+    <%!-- Featured Latest Section --%>
+    <%= case @page.featured do %>
+      <% {:file, file, pinned?} -> %>
+        <section
+          id="featured-download"
+          class="rounded-2xl border border-sky-500/30 bg-gradient-to-b from-slate-900 to-slate-900/70 p-6 shadow-xl shadow-sky-950/20 space-y-5"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <span class={[
+                "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold tracking-wide uppercase",
+                if(pinned?,
+                  do: "bg-amber-500/15 border border-amber-500/30 text-amber-300",
+                  else: "bg-sky-500/15 border border-sky-500/30 text-sky-300"
+                )
+              ]}>
+                <.icon name="hero-sparkles" class="w-3 h-3" />
+                {if pinned?, do: "Pinned", else: "Latest"}
+              </span>
+              <span class="text-xs text-slate-400" title={format_upload_date(file.inserted_at)}>
+                {format_relative(file.inserted_at)}
+              </span>
+            </div>
+
+            <span class="inline-flex items-center gap-1 text-xs font-mono text-emerald-300">
+              <.icon name="hero-check-badge" class="w-4 h-4" /> SHA-256 verified
+            </span>
+          </div>
+
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div class="min-w-0 space-y-2">
+              <h2 class="text-lg sm:text-xl font-semibold font-mono text-white break-all">
+                {file.filename}
+              </h2>
+              <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-400">
+                <span class="font-mono text-slate-200">{format_bytes(file.size_bytes)}</span>
+                <span>{format_upload_date(file.inserted_at)}</span>
+                <span>{file.download_count} downloads</span>
+                <button
+                  type="button"
+                  data-copy-btn={file.sha256}
+                  title={"Copy SHA-256: #{file.sha256}"}
+                  class="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-950 border border-slate-800 hover:border-slate-700 font-mono text-[11px] text-slate-300 hover:text-white transition cursor-pointer"
+                >
+                  <span>sha256:{String.slice(file.sha256, 0, 12)}</span>
+                </button>
+              </div>
+            </div>
+
+            <a
+              id="featured-download-btn"
+              href={file_download_href(file, @share_link)}
+              class="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-sm transition shrink-0 shadow-lg shadow-sky-500/15"
+            >
+              <.icon name="hero-arrow-down-tray" class="w-4 h-4" />
+              <span>Download</span>
+            </a>
+          </div>
+        </section>
+      <% {:release, release, pinned?} -> %>
+        <section
+          id="featured-download"
+          class="rounded-2xl border border-sky-500/30 bg-gradient-to-b from-slate-900 to-slate-900/70 p-6 shadow-xl shadow-sky-950/20 space-y-5"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class={[
+                "inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold tracking-wide uppercase",
+                if(pinned?,
+                  do: "bg-amber-500/15 border border-amber-500/30 text-amber-300",
+                  else: "bg-sky-500/15 border border-sky-500/30 text-sky-300"
+                )
+              ]}>
+                <.icon name="hero-sparkles" class="w-3 h-3" />
+                {if pinned?, do: "Pinned Release", else: "Latest Release"}
+              </span>
+              <span class="px-2.5 py-0.5 rounded-full bg-slate-950 border border-slate-700 font-mono text-xs text-white font-medium">
+                {release.folder.name}
+              </span>
+              <span class="text-xs text-slate-400">
+                {format_relative(release.latest_uploaded_at)}
+              </span>
+            </div>
+
+            <span class="text-xs text-slate-400 font-mono">
+              {release.file_count} {if release.file_count == 1, do: "asset", else: "assets"} · {format_bytes(
+                release.total_size_bytes
+              )}
+            </span>
+          </div>
+
+          <div class="divide-y divide-slate-800/80 rounded-xl border border-slate-800 bg-slate-950/60 overflow-hidden">
+            <div
+              :for={file <- release.files}
+              class="px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-900/60 transition"
+            >
+              <div class="min-w-0 space-y-1">
+                <div class="flex items-center gap-2">
+                  <.icon name="hero-document" class="w-4 h-4 text-sky-400 shrink-0" />
+                  <span class="font-mono text-sm font-medium text-white truncate">
+                    {file.filename}
+                  </span>
+                </div>
+                <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400 pl-6">
+                  <span class="font-mono text-slate-300">{format_bytes(file.size_bytes)}</span>
+                  <span>{format_upload_date(file.inserted_at)}</span>
+                  <button
+                    type="button"
+                    data-copy-btn={file.sha256}
+                    title={"Copy SHA-256: #{file.sha256}"}
+                    class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 hover:border-slate-700 font-mono text-[11px] text-slate-300 hover:text-white transition cursor-pointer"
+                  >
+                    sha256:{String.slice(file.sha256, 0, 12)}
+                  </button>
+                </div>
+              </div>
+
+              <a
+                href={file_download_href(file, @share_link)}
+                class="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs transition shrink-0"
+              >
+                <.icon name="hero-arrow-down-tray" class="w-3.5 h-3.5" />
+                <span>Download</span>
+              </a>
+            </div>
+          </div>
+        </section>
+      <% nil -> %>
+        <section
+          id="empty-download-page"
+          class="rounded-2xl border border-slate-800 bg-slate-900/50 p-10 text-center space-y-2"
+        >
+          <div class="w-11 h-11 rounded-full bg-slate-800 border border-slate-700 flex items-center justify-center text-slate-400 mx-auto">
+            <.icon name="hero-folder-open" class="w-5 h-5" />
+          </div>
+          <h2 class="text-sm font-semibold text-white">No files available yet</h2>
+          <p class="text-xs text-slate-400">
+            <%= if @page.has_verifying? do %>
+              An upload is currently verifying SHA-256 integrity. Refresh in a moment.
+            <% else %>
+              Files uploaded to this folder will appear here automatically.
+            <% end %>
+          </p>
+        </section>
+    <% end %>
+
+    <%!-- Previous Direct Files --%>
+    <section :if={@page.other_files != []} id="previous-files" class="space-y-3">
+      <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-400">
+        Previous Versions
+      </h3>
+      <div class="rounded-xl border border-slate-800 bg-slate-900/60 divide-y divide-slate-800/80 overflow-hidden">
+        <div
+          :for={file <- @page.other_files}
+          class="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-800/30 transition"
+        >
+          <div class="min-w-0 space-y-1">
+            <div class="flex items-center gap-2">
+              <.icon name="hero-document" class="w-4 h-4 text-slate-400 shrink-0" />
+              <span class="font-mono text-xs sm:text-sm text-slate-100 truncate">
+                {file.filename}
+              </span>
+            </div>
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400 pl-6">
+              <span class="font-mono">{format_bytes(file.size_bytes)}</span>
+              <span>{format_upload_date(file.inserted_at)}</span>
+              <button
+                type="button"
+                data-copy-btn={file.sha256}
+                title={"Copy SHA-256: #{file.sha256}"}
+                class="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 hover:border-slate-700 font-mono text-[11px] text-slate-400 hover:text-white transition cursor-pointer"
+              >
+                sha256:{String.slice(file.sha256, 0, 10)}
+              </button>
+            </div>
+          </div>
+
+          <a
+            href={file_download_href(file, @share_link)}
+            class="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 transition shrink-0"
+          >
+            <.icon name="hero-arrow-down-tray" class="w-3.5 h-3.5" />
+            <span>Download</span>
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <%!-- Previous Release Subfolders --%>
+    <section :if={@page.previous_releases != []} id="previous-releases" class="space-y-3">
+      <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-400">
+        {if @page.mode == :releases, do: "Previous Releases", else: "Release Folders"}
+      </h3>
+      <div class="space-y-2.5">
+        <details
+          :for={rel <- @page.previous_releases}
+          class="group rounded-xl border border-slate-800 bg-slate-900/60 overflow-hidden"
+        >
+          <summary class="px-4 py-3 flex items-center justify-between gap-3 cursor-pointer hover:bg-slate-800/30 transition list-none">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <.icon name="hero-folder" class="w-4 h-4 text-amber-400 shrink-0" />
+              <span class="font-mono text-sm font-medium text-white truncate">
+                {rel.folder.name}
+              </span>
+              <span class="text-xs text-slate-400">
+                {rel.file_count} {if rel.file_count == 1, do: "file", else: "files"}
+              </span>
+            </div>
+            <div class="flex items-center gap-3 text-xs text-slate-400 shrink-0">
+              <span class="font-mono hidden sm:inline">
+                {format_bytes(rel.total_size_bytes)}
+              </span>
+              <span>{format_relative(rel.latest_uploaded_at)}</span>
+              <.icon
+                name="hero-chevron-down"
+                class="w-4 h-4 text-slate-500 group-open:rotate-180 transition-transform"
+              />
+            </div>
+          </summary>
+
+          <div class="border-t border-slate-800/80 divide-y divide-slate-800/60 bg-slate-950/40">
+            <div
+              :for={file <- rel.files}
+              class="px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+            >
+              <div class="min-w-0 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+                <span class="font-mono text-slate-200 truncate">{file.filename}</span>
+                <span class="font-mono text-slate-400">{format_bytes(file.size_bytes)}</span>
+                <button
+                  type="button"
+                  data-copy-btn={file.sha256}
+                  title={"Copy SHA-256: #{file.sha256}"}
+                  class="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 hover:border-slate-700 font-mono text-[11px] text-slate-400 hover:text-white transition cursor-pointer"
+                >
+                  sha256:{String.slice(file.sha256, 0, 10)}
+                </button>
+              </div>
+              <a
+                href={file_download_href(file, @share_link)}
+                class="inline-flex items-center justify-center gap-1.5 px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 transition shrink-0"
+              >
+                <.icon name="hero-arrow-down-tray" class="w-3.5 h-3.5" />
+                <span>Download</span>
+              </a>
+            </div>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <%!-- Loose Files (shown when in :releases mode alongside direct files) --%>
+    <section :if={@page.loose_files != []} id="loose-files" class="space-y-3">
+      <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-400">
+        Other Files
+      </h3>
+      <div class="rounded-xl border border-slate-800 bg-slate-900/60 divide-y divide-slate-800/80 overflow-hidden">
+        <div
+          :for={file <- @page.loose_files}
+          class="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-800/30 transition"
+        >
+          <div class="min-w-0 space-y-1">
+            <div class="flex items-center gap-2">
+              <.icon name="hero-document" class="w-4 h-4 text-slate-400 shrink-0" />
+              <span class="font-mono text-xs sm:text-sm text-slate-100 truncate">
+                {file.filename}
+              </span>
+            </div>
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400 pl-6">
+              <span class="font-mono">{format_bytes(file.size_bytes)}</span>
+              <span>{format_upload_date(file.inserted_at)}</span>
+              <button
+                type="button"
+                data-copy-btn={file.sha256}
+                title={"Copy SHA-256: #{file.sha256}"}
+                class="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 hover:border-slate-700 font-mono text-[11px] text-slate-400 hover:text-white transition cursor-pointer"
+              >
+                sha256:{String.slice(file.sha256, 0, 10)}
+              </button>
+            </div>
+          </div>
+
+          <a
+            href={file_download_href(file, @share_link)}
+            class="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 transition shrink-0"
+          >
+            <.icon name="hero-arrow-down-tray" class="w-3.5 h-3.5" />
+            <span>Download</span>
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <footer class="pt-4 border-t border-slate-900 text-center text-[11px] text-slate-500">
+      All downloads are SHA-256 verified and served directly via signed storage URLs.
+    </footer>
+  </div>
+</div>

@@ -107,16 +107,27 @@ defmodule CludWeb.Router do
     post "/files/:id/links", FileController, :create_link
     delete "/links/:id", FileController, :revoke_link
 
+    patch "/folders/*path", FolderController, :update
+    post "/folders/:id/links", FolderController, :create_link
+    delete "/folder-links/:id", FolderController, :revoke_link
+
     get "/stats", FileController, :stats
   end
 
-  # Secure download links (/d/<token>) and public direct paths (/f/*path and /*path fallback)
+  # Secure download links (/d/<token>), folder pages (/s/<token>), and public direct paths
   scope "/", CludWeb do
     pipe_through :public_download
 
     get "/d/:token", DownloadController, :show
     post "/d/:token", DownloadController, :unlock
     get "/d/:token/:filename", DownloadController, :show
+
+    get "/s/:token", FolderDownloadController, :show_share
+    post "/s/:token", FolderDownloadController, :unlock_share
+    get "/s/:token/latest", FolderDownloadController, :download_share_latest
+    get "/s/:token/file/:file_id", FolderDownloadController, :download_share_file
+    get "/s/:token/file/:file_id/:filename", FolderDownloadController, :download_share_file
+
     get "/f/*path", DownloadController, :direct_public
     get "/*path", DownloadController, :direct_public
   end
